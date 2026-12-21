@@ -1,0 +1,58 @@
+name: Select pytest tests
+description: Use a compatible main baseline for tracked Python edits in uv projects.
+inputs:
+  source-directory:
+    description: Application package relative to the repository root
+    required: true
+  seed:
+    description: Collect a baseline on a main push or schedule
+    default: 'false'
+  allow-ancestor:
+    description: Check cumulative changes since an older main baseline
+    default: 'false'
+outputs:
+  mode:
+    description: full, selective, seed, or cached (scheduled baseline already exists)
+    value: ${{ steps.select.outputs.mode }}
+  key:
+    description: Cache key for pytest-testmon/save after a successful seed
+    value: ${{ steps.runtime.outputs.prefix }}${{ github.sha }}
+runs:
+  using: composite
+  steps:
+    - id: runtime
+      shell: bash
+      run: |
+        python_path=$(uv python find)
+        version=$("$python_path" -V)
+        echo "prefix=testmon-v1-${{ runner.os }}-${{ runner.arch }}-$version-${{ hashFiles('uv.lock') }}-" >> "$GITHUB_OUTPUT"
+    - id: baseline
+      if: github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.base_ref == 'main')
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: |
+          .testmondata
+          .testmondata.sha256
+        lookup-only: ${{ github.event_name == 'schedule' }}
+        key: ${{ steps.runtime.outputs.prefix }}${{ github.event.pull_request.base.sha || github.sha }}
+        restore-keys: ${{ inputs.allow-ancestor == 'true' && steps.runtime.outputs.prefix || '' }}
+    - id: select
+      shell: bash
+      env:
+        SOURCE_DIRECTORY: ${{ inputs.source-directory }}
+        PR_BASE: ${{ github.event.pull_request.base.sha }}
+        BASELINE_KEY: ${{ steps.baseline.outputs.cache-matched-key }}
+        SEED: ${{ inputs.seed == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+        CACHED: ${{ github.event_name == 'schedule' && steps.baseline.outputs.cache-hit == 'true' }}
+      run: |
+        mode=$(bash "$GITHUB_ACTION_PATH/select.sh")
+        echo "mode=$mode" >> "$GITHUB_OUTPUT"
+        case "$mode" in
+          seed) option=--testmon-noselect ;;
+          selective) option=--testmon ;;
+          full|cached) exit 0 ;;
+          *) exit 1 ;;
+        esac
+        uv pip install --python "$(uv python find)" --target "$RUNNER_TEMP/testmon" --no-deps pytest-testmon==2.4.2 coverage==7.14.1
+        echo "PYTHONPATH=$RUNNER_TEMP/testmon${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
+        echo "PYTEST_ADDOPTS=$option" >> "$GITHUB_ENV"
