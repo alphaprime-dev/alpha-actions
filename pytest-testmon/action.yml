@@ -1,5 +1,9 @@
 name: Select pytest tests
-description: Use a compatible main baseline for tracked Python edits in uv projects.
+description: >-
+  Use a compatible main baseline for tracked Python edits in uv projects.
+  Requires git history containing the baseline and PR base (e.g. fetch-depth: 0).
+  In seed and selective modes, appends to PYTHONPATH and PYTEST_ADDOPTS for subsequent steps;
+  callers must disable --cov when mode is not full.
 inputs:
   source-directory:
     description: Application package relative to the repository root
@@ -20,13 +24,15 @@ outputs:
 runs:
   using: composite
   steps:
-    - id: runtime
+    - name: Resolve Python runtime
+      id: runtime
       shell: bash
       run: |
         python_path=$(uv python find)
         version=$("$python_path" -V)
         echo "prefix=testmon-v1-${{ runner.os }}-${{ runner.arch }}-$version-${{ hashFiles('uv.lock') }}-" >> "$GITHUB_OUTPUT"
-    - id: baseline
+    - name: Restore testmon baseline
+      id: baseline
       if: github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.base_ref == 'main')
       uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
       with:
@@ -35,8 +41,9 @@ runs:
           .testmondata.sha256
         lookup-only: ${{ github.event_name == 'schedule' }}
         key: ${{ steps.runtime.outputs.prefix }}${{ github.event.pull_request.base.sha || github.sha }}
-        restore-keys: ${{ inputs.allow-ancestor == 'true' && steps.runtime.outputs.prefix || '' }}
-    - id: select
+        restore-keys: ${{ github.event_name == 'pull_request' && inputs.allow-ancestor == 'true' && steps.runtime.outputs.prefix || '' }}
+    - name: Select pytest mode
+      id: select
       shell: bash
       env:
         SOURCE_DIRECTORY: ${{ inputs.source-directory }}
@@ -53,6 +60,6 @@ runs:
           full|cached) exit 0 ;;
           *) exit 1 ;;
         esac
-        uv pip install --python "$(uv python find)" --target "$RUNNER_TEMP/testmon" --no-deps pytest-testmon==2.4.2 coverage==7.14.1
+        uv pip install --no-config --python "$(uv python find)" --target "$RUNNER_TEMP/testmon" --no-deps pytest-testmon==2.4.2 coverage==7.14.1
         echo "PYTHONPATH=$RUNNER_TEMP/testmon${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
-        echo "PYTEST_ADDOPTS=$option" >> "$GITHUB_ENV"
+        echo "PYTEST_ADDOPTS=${PYTEST_ADDOPTS:+$PYTEST_ADDOPTS }$option" >> "$GITHUB_ENV"
