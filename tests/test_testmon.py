@@ -1,12 +1,19 @@
 import hashlib
 import os
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SELECT_SCRIPT = REPO_ROOT / "pytest-testmon" / "select.sh"
+
+
+@dataclass(frozen=True)
+class RepoCommits:
+    baseline: str
+    pr_base: str
 
 
 @pytest.mark.parametrize(
@@ -23,7 +30,7 @@ SELECT_SCRIPT = REPO_ROOT / "pytest-testmon" / "select.sh"
 def test_changes_since_baseline(tmp_path, path, expected):
     """통계 수집 이후 변경 사항이 일반 소스 코드 수정에 한정될 때만 관련 테스트를 선별한다."""
     # given
-    baseline, base = create_repo_with_main_and_pr_commits(tmp_path, path)
+    commits = create_repo_with_main_and_pr_commits(tmp_path, path)
     write_valid_testmondata(tmp_path)
 
     # when
@@ -31,8 +38,8 @@ def test_changes_since_baseline(tmp_path, path, expected):
         tmp_path,
         SEED="false",
         SOURCE_DIRECTORY="app",
-        BASELINE_KEY=f"key-{baseline}",
-        PR_BASE=base,
+        BASELINE_KEY=f"key-{commits.baseline}",
+        PR_BASE=commits.pr_base,
     )
 
     # then
@@ -58,7 +65,7 @@ def test_seed_mode_respects_cached_state(tmp_path, cached, expected):
 def test_trailing_slash_in_source_directory_allows_selective(tmp_path):
     """소스 디렉터리 경로가 슬래시로 끝나도 관련 테스트를 선별한다."""
     # given
-    baseline, base = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
+    commits = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
     write_valid_testmondata(tmp_path)
 
     # when
@@ -66,8 +73,8 @@ def test_trailing_slash_in_source_directory_allows_selective(tmp_path):
         tmp_path,
         SEED="false",
         SOURCE_DIRECTORY="app/",
-        BASELINE_KEY=f"key-{baseline}",
-        PR_BASE=base,
+        BASELINE_KEY=f"key-{commits.baseline}",
+        PR_BASE=commits.pr_base,
     )
 
     # then
@@ -78,7 +85,7 @@ def test_trailing_slash_in_source_directory_allows_selective(tmp_path):
 def test_invalid_source_directory_falls_back_to_full(tmp_path, source_directory):
     """소스 디렉터리 경로가 비어 있거나 형식이 잘못되면 전체 테스트를 실행한다."""
     # given
-    baseline, base = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
+    commits = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
     write_valid_testmondata(tmp_path)
 
     # when
@@ -86,8 +93,8 @@ def test_invalid_source_directory_falls_back_to_full(tmp_path, source_directory)
         tmp_path,
         SEED="false",
         SOURCE_DIRECTORY=source_directory,
-        BASELINE_KEY=f"key-{baseline}",
-        PR_BASE=base,
+        BASELINE_KEY=f"key-{commits.baseline}",
+        PR_BASE=commits.pr_base,
     )
 
     # then
@@ -97,7 +104,7 @@ def test_invalid_source_directory_falls_back_to_full(tmp_path, source_directory)
 def test_added_file_under_source_directory_falls_back_to_full(tmp_path):
     """PR에서 소스 디렉터리에 Python 파일을 추가하면 전체 테스트를 실행한다."""
     # given
-    baseline, base = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
+    commits = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
     new_file = tmp_path / "app/new_service.py"
     new_file.write_text("added", encoding="utf-8")
     run_git(tmp_path, "add", "app/new_service.py")
@@ -109,8 +116,8 @@ def test_added_file_under_source_directory_falls_back_to_full(tmp_path):
         tmp_path,
         SEED="false",
         SOURCE_DIRECTORY="app",
-        BASELINE_KEY=f"key-{baseline}",
-        PR_BASE=base,
+        BASELINE_KEY=f"key-{commits.baseline}",
+        PR_BASE=commits.pr_base,
     )
 
     # then
@@ -120,7 +127,7 @@ def test_added_file_under_source_directory_falls_back_to_full(tmp_path):
 def test_deleted_file_under_source_directory_falls_back_to_full(tmp_path):
     """PR에서 소스 디렉터리의 Python 파일을 삭제하면 전체 테스트를 실행한다."""
     # given
-    baseline, base = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
+    commits = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
     run_git(tmp_path, "rm", "-q", "app/service.py")
     run_git(tmp_path, "commit", "-qm", "delete file")
     write_valid_testmondata(tmp_path)
@@ -130,8 +137,8 @@ def test_deleted_file_under_source_directory_falls_back_to_full(tmp_path):
         tmp_path,
         SEED="false",
         SOURCE_DIRECTORY="app",
-        BASELINE_KEY=f"key-{baseline}",
-        PR_BASE=base,
+        BASELINE_KEY=f"key-{commits.baseline}",
+        PR_BASE=commits.pr_base,
     )
 
     # then
@@ -141,7 +148,7 @@ def test_deleted_file_under_source_directory_falls_back_to_full(tmp_path):
 def test_corrupted_checksum_falls_back_to_full(tmp_path):
     """통계 파일의 SHA-256 해시가 저장된 값과 다르면 전체 테스트를 실행한다."""
     # given
-    baseline, base = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
+    commits = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
     write_valid_testmondata(tmp_path)
     (tmp_path / ".testmondata").write_bytes(b"tampered")
 
@@ -150,8 +157,8 @@ def test_corrupted_checksum_falls_back_to_full(tmp_path):
         tmp_path,
         SEED="false",
         SOURCE_DIRECTORY="app",
-        BASELINE_KEY=f"key-{baseline}",
-        PR_BASE=base,
+        BASELINE_KEY=f"key-{commits.baseline}",
+        PR_BASE=commits.pr_base,
     )
 
     # then
@@ -161,15 +168,15 @@ def test_corrupted_checksum_falls_back_to_full(tmp_path):
 def test_missing_testmondata_falls_back_to_full(tmp_path):
     """통계 파일이 없으면 전체 테스트를 실행한다."""
     # given
-    baseline, base = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
+    commits = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
 
     # when
     mode = run_select(
         tmp_path,
         SEED="false",
         SOURCE_DIRECTORY="app",
-        BASELINE_KEY=f"key-{baseline}",
-        PR_BASE=base,
+        BASELINE_KEY=f"key-{commits.baseline}",
+        PR_BASE=commits.pr_base,
     )
 
     # then
@@ -179,7 +186,7 @@ def test_missing_testmondata_falls_back_to_full(tmp_path):
 def test_non_ancestor_baseline_falls_back_to_full(tmp_path):
     """통계를 수집한 커밋이 PR 기준 커밋의 이력에 없으면 전체 테스트를 실행한다."""
     # given
-    _, base = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
+    commits = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
     head = run_git(tmp_path, "rev-parse", "HEAD")
     write_valid_testmondata(tmp_path)
 
@@ -189,7 +196,7 @@ def test_non_ancestor_baseline_falls_back_to_full(tmp_path):
         SEED="false",
         SOURCE_DIRECTORY="app",
         BASELINE_KEY=f"key-{head}",
-        PR_BASE=base,
+        PR_BASE=commits.pr_base,
     )
 
     # then
@@ -221,7 +228,7 @@ def test_empty_diff_falls_back_to_full(tmp_path):
     assert mode == "full"
 
 
-def create_repo_with_main_and_pr_commits(repo_dir: Path, main_changed_path: str) -> tuple[str, str]:
+def create_repo_with_main_and_pr_commits(repo_dir: Path, main_changed_path: str) -> RepoCommits:
     init_git_repo(repo_dir)
     source = repo_dir / "app/service.py"
     changed = repo_dir / main_changed_path
@@ -238,7 +245,7 @@ def create_repo_with_main_and_pr_commits(repo_dir: Path, main_changed_path: str)
 
     source.write_text("pr change", encoding="utf-8")
     run_git(repo_dir, "commit", "-qam", "pr")
-    return baseline, base
+    return RepoCommits(baseline=baseline, pr_base=base)
 
 
 def init_git_repo(repo_dir: Path) -> None:
