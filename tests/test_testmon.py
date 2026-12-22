@@ -21,7 +21,7 @@ SELECT_SCRIPT = REPO_ROOT / "pytest-testmon" / "select.sh"
     ],
 )
 def test_changes_since_baseline(tmp_path, path, expected):
-    """Selects selective only when all changes since baseline are safe source edits."""
+    """통계 수집 이후 변경 사항이 일반 소스 코드 수정에 한정될 때만 관련 테스트를 선별한다."""
     # given
     baseline, base = create_repo_with_main_and_pr_commits(tmp_path, path)
     write_valid_testmondata(tmp_path)
@@ -47,7 +47,7 @@ def test_changes_since_baseline(tmp_path, path, expected):
     ],
 )
 def test_seed_mode_respects_cached_state(tmp_path, cached, expected):
-    """Returns cached when a scheduled baseline already exists and seed otherwise."""
+    """예약 실행 시 기존 통계가 있으면 재사용하고 없으면 새로 수집한다."""
     # given / when
     mode = run_select(tmp_path, SEED="true", CACHED=cached)
 
@@ -56,7 +56,7 @@ def test_seed_mode_respects_cached_state(tmp_path, cached, expected):
 
 
 def test_trailing_slash_in_source_directory_allows_selective(tmp_path):
-    """Normalizes a trailing slash in source-directory so selective mode still matches."""
+    """소스 디렉터리 경로가 슬래시로 끝나도 관련 테스트를 선별한다."""
     # given
     baseline, base = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
     write_valid_testmondata(tmp_path)
@@ -76,7 +76,7 @@ def test_trailing_slash_in_source_directory_allows_selective(tmp_path):
 
 @pytest.mark.parametrize("source_directory", ["/app", "app//sub", "../app", ""])
 def test_invalid_source_directory_falls_back_to_full(tmp_path, source_directory):
-    """Falls back to full when source-directory is empty or malformed."""
+    """소스 디렉터리 경로가 비어 있거나 형식이 잘못되면 전체 테스트를 실행한다."""
     # given
     baseline, base = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
     write_valid_testmondata(tmp_path)
@@ -95,7 +95,7 @@ def test_invalid_source_directory_falls_back_to_full(tmp_path, source_directory)
 
 
 def test_added_file_under_source_directory_falls_back_to_full(tmp_path):
-    """Falls back to full when a PR adds a new Python file under source-directory."""
+    """PR에서 소스 디렉터리에 Python 파일을 추가하면 전체 테스트를 실행한다."""
     # given
     baseline, base = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
     new_file = tmp_path / "app/new_service.py"
@@ -118,7 +118,7 @@ def test_added_file_under_source_directory_falls_back_to_full(tmp_path):
 
 
 def test_deleted_file_under_source_directory_falls_back_to_full(tmp_path):
-    """Falls back to full when a PR deletes a Python file under source-directory."""
+    """PR에서 소스 디렉터리의 Python 파일을 삭제하면 전체 테스트를 실행한다."""
     # given
     baseline, base = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
     run_git(tmp_path, "rm", "-q", "app/service.py")
@@ -139,7 +139,7 @@ def test_deleted_file_under_source_directory_falls_back_to_full(tmp_path):
 
 
 def test_corrupted_checksum_falls_back_to_full(tmp_path):
-    """Falls back to full when .testmondata fails sha256 verification."""
+    """통계 파일의 SHA-256 해시가 저장된 값과 다르면 전체 테스트를 실행한다."""
     # given
     baseline, base = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
     write_valid_testmondata(tmp_path)
@@ -159,7 +159,7 @@ def test_corrupted_checksum_falls_back_to_full(tmp_path):
 
 
 def test_missing_testmondata_falls_back_to_full(tmp_path):
-    """Falls back to full when .testmondata is absent."""
+    """통계 파일이 없으면 전체 테스트를 실행한다."""
     # given
     baseline, base = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
 
@@ -177,7 +177,7 @@ def test_missing_testmondata_falls_back_to_full(tmp_path):
 
 
 def test_non_ancestor_baseline_falls_back_to_full(tmp_path):
-    """Falls back to full when the cached baseline commit is not an ancestor of PR_BASE."""
+    """통계를 수집한 커밋이 PR 기준 커밋의 이력에 없으면 전체 테스트를 실행한다."""
     # given
     _, base = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
     head = run_git(tmp_path, "rev-parse", "HEAD")
@@ -197,7 +197,7 @@ def test_non_ancestor_baseline_falls_back_to_full(tmp_path):
 
 
 def test_empty_diff_falls_back_to_full(tmp_path):
-    """Falls back to full when there are no file changes between baseline and HEAD."""
+    """통계를 수집한 커밋과 현재 커밋 사이에 파일 변경이 없으면 전체 테스트를 실행한다."""
     # given
     init_git_repo(tmp_path)
     source = tmp_path / "app/service.py"
