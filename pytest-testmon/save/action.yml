@@ -1,8 +1,8 @@
 name: Save pytest baseline
-description: Check and cache testmon data after the main suite succeeds.
+description: main 전체 테스트가 성공한 뒤 testmon 통계 파일을 검증하고 캐시에 저장합니다.
 inputs:
   key:
-    description: Key returned by pytest-testmon
+    description: pytest-testmon 액션이 반환한 캐시 키
     required: true
 runs:
   using: composite

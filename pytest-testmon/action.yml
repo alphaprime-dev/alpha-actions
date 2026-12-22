@@ -1,28 +1,28 @@
 name: Select pytest tests
 description: >-
-  Use a compatible main baseline for tracked Python edits in uv projects.
-  Requires git history containing the baseline and PR base (e.g. fetch-depth: 0).
-  In seed and selective modes, appends to PYTHONPATH and PYTEST_ADDOPTS for subsequent steps;
-  callers must disable --cov when mode is not full.
+  uv 프로젝트에서 추적 중인 Python 파일 변경을 기준으로 main의 호환 통계를 사용해 테스트를 선별합니다.
+  기준 커밋과 PR 기준 커밋이 포함된 Git 이력(예: fetch-depth: 0)이 필요합니다.
+  seed와 selective 모드에서는 이후 단계의 PYTHONPATH와 PYTEST_ADDOPTS에 값을 추가하므로,
+  호출 측에서 mode가 full이 아닐 때 --cov 옵션을 비활성화해야 합니다.
 inputs:
   source-directory:
-    description: Application package relative to the repository root
+    description: 저장소 루트 기준 애플리케이션 패키지 경로
     required: true
   force-full-paths:
-    description: Repository-relative Git globs, one per line. Empty input forces the full suite.
+    description: 저장소 루트 기준 Git glob 목록(한 줄에 하나씩 지정). 비어 있으면 전체 테스트를 실행합니다.
     required: true
   seed:
-    description: Collect a baseline on a main push or schedule
+    description: main push 또는 schedule 실행 시 기준 통계를 수집할지 여부
     default: 'false'
   allow-ancestor:
-    description: Check cumulative changes since an older main baseline
+    description: 이전 main 기준 통계 이후의 누적 변경사항까지 검사할지 여부
     default: 'false'
 outputs:
   mode:
-    description: full, selective, seed, or cached (scheduled baseline already exists)
+    description: 실행 모드(full, selective, seed 또는 예약 실행 시 이미 통계가 존재하는 cached)
     value: ${{ steps.select.outputs.mode }}
   key:
-    description: Cache key for pytest-testmon/save after a successful seed
+    description: seed 성공 후 pytest-testmon/save에 전달할 캐시 키
     value: ${{ steps.runtime.outputs.prefix }}${{ github.sha }}
 runs:
   using: composite

@@ -23,6 +23,7 @@ if [[ "$seed" == true ]]; then
   fi
 elif [[ "$testmon_sha" =~ ^[0-9a-f]{40}$ && -s .testmondata ]] &&
      [[ "$source_dir" =~ ^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*$ ]] &&
+     [[ "$pr_base_sha" =~ ^[0-9a-f]{40}$ ]] &&
      git merge-base --is-ancestor "$testmon_sha" "$pr_base_sha" &&
      git merge-base --is-ancestor "$pr_base_sha" HEAD &&
      files=$(git diff --no-renames --name-only "$testmon_sha" HEAD) &&

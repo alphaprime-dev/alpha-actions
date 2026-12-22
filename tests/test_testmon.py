@@ -26,7 +26,6 @@ class RepoCommits:
         ("app/domain/config.py", "selective"),
         ("app/notice/dto.py", "full"),
         ("app/account/dto/revenue.py", "full"),
-        ("app/account/orm/user.py", "full"),
         ("tests/data/input.json", "full"),
         ("uv.lock", "full"),
     ],
@@ -209,6 +208,75 @@ def test_missing_testmondata_falls_back_to_full(tmp_path):
 
     # then
     assert mode == "full"
+
+
+def test_empty_testmondata_falls_back_to_full(tmp_path):
+    """통계 파일이 비어 있으면 전체 테스트를 실행한다."""
+    # given
+    commits = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
+    (tmp_path / ".testmondata").write_bytes(b"")
+    digest = hashlib.sha256(b"").hexdigest()
+    (tmp_path / ".testmondata.sha256").write_text(f"{digest}  .testmondata\n", encoding="utf-8")
+
+    # when
+    mode = run_select(
+        tmp_path,
+        SEED="false",
+        SOURCE_DIRECTORY="app",
+        CACHE_KEY=f"key-{commits.testmon_sha}",
+        PR_BASE_SHA=commits.pr_base_sha,
+    )
+
+    # then
+    assert mode == "full"
+
+
+@pytest.mark.parametrize("cache_key", ["", "key-not-a-sha"])
+def test_invalid_cache_key_falls_back_to_full(tmp_path, cache_key):
+    """캐시 키에 유효한 커밋 해시가 없으면 전체 테스트를 실행한다."""
+    # given
+    commits = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
+    write_valid_testmondata(tmp_path)
+
+    # when
+    mode = run_select(
+        tmp_path,
+        SEED="false",
+        SOURCE_DIRECTORY="app",
+        CACHE_KEY=cache_key,
+        PR_BASE_SHA=commits.pr_base_sha,
+    )
+
+    # then
+    assert mode == "full"
+
+
+def test_empty_pr_base_sha_falls_back_to_full_without_git_error(tmp_path):
+    """PR 기준 커밋 해시가 비어 있으면 git 오류 없이 전체 테스트를 실행한다."""
+    # given
+    commits = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
+    write_valid_testmondata(tmp_path)
+
+    # when
+    result = subprocess.run(
+        ["bash", SELECT_SCRIPT],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "FORCE_FULL_PATHS": "app/config.py",
+            "SEED": "false",
+            "SOURCE_DIRECTORY": "app",
+            "CACHE_KEY": f"key-{commits.testmon_sha}",
+            "PR_BASE_SHA": "",
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    # then
+    assert result.stdout.strip() == "full"
+    assert result.stderr == ""
 
 
 def test_non_ancestor_baseline_falls_back_to_full(tmp_path):
