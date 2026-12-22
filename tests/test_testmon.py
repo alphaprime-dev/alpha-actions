@@ -1,0 +1,369 @@
+import hashlib
+import os
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SELECT_SCRIPT = REPO_ROOT / "pytest-testmon" / "select.sh"
+
+
+@dataclass(frozen=True)
+class RepoCommits:
+    testmon_sha: str
+    pr_base_sha: str
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("app/service.py", "selective"),
+        ("app/contract/service.py", "selective"),
+        ("app/dto.py", "full"),
+        ("app/config.py", "full"),
+        ("app/domain/config.py", "selective"),
+        ("app/notice/dto.py", "full"),
+        ("app/account/dto/revenue.py", "full"),
+        ("tests/data/input.json", "full"),
+        ("uv.lock", "full"),
+    ],
+)
+def test_changes_since_baseline(tmp_path, path, expected):
+    """통계 수집 이후 변경 사항이 일반 소스 코드 수정에 한정될 때만 관련 테스트를 선별한다."""
+    # given
+    commits = create_repo_with_main_and_pr_commits(tmp_path, path)
+    write_valid_testmondata(tmp_path)
+
+    # when
+    mode = run_select(
+        tmp_path,
+        SEED="false",
+        SOURCE_DIRECTORY="app",
+        FORCE_FULL_PATHS="app/**/dto.py\napp/**/dto/**\napp/**/orm/**\napp/config.py\n",
+        CACHE_KEY=f"key-{commits.testmon_sha}",
+        PR_BASE_SHA=commits.pr_base_sha,
+    )
+
+    # then
+    assert mode == expected
+
+
+@pytest.mark.parametrize(
+    ("cached", "expected"),
+    [
+        ("false", "seed"),
+        ("true", "cached"),
+    ],
+)
+def test_seed_mode_respects_cached_state(tmp_path, cached, expected):
+    """예약 실행 시 기존 통계가 있으면 재사용하고 없으면 새로 수집한다."""
+    # given / when
+    mode = run_select(tmp_path, SEED="true", CACHED=cached)
+
+    # then
+    assert mode == expected
+
+
+@pytest.mark.parametrize(
+    ("paths", "expected"), [("", "full"), ("  ", "full"), ("app/config.py", "selective")]
+)
+def test_repository_policy(tmp_path, paths, expected):
+    """저장소가 전체 실행 경로를 지정해야 목록 밖의 모듈을 선별할 수 있다."""
+    # given
+    commits = create_repo_with_main_and_pr_commits(tmp_path, "app/dto.py")
+    write_valid_testmondata(tmp_path)
+
+    # when
+    mode = run_select(
+        tmp_path,
+        SEED="false",
+        SOURCE_DIRECTORY="app",
+        FORCE_FULL_PATHS=paths,
+        CACHE_KEY=f"key-{commits.testmon_sha}",
+        PR_BASE_SHA=commits.pr_base_sha,
+    )
+
+    # then
+    assert mode == expected
+
+
+def test_trailing_slash_in_source_directory_allows_selective(tmp_path):
+    """소스 디렉터리 경로가 슬래시로 끝나도 관련 테스트를 선별한다."""
+    # given
+    commits = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
+    write_valid_testmondata(tmp_path)
+
+    # when
+    mode = run_select(
+        tmp_path,
+        SEED="false",
+        SOURCE_DIRECTORY="app/",
+        CACHE_KEY=f"key-{commits.testmon_sha}",
+        PR_BASE_SHA=commits.pr_base_sha,
+    )
+
+    # then
+    assert mode == "selective"
+
+
+@pytest.mark.parametrize("source_directory", ["/app", "app//sub", "../app", ""])
+def test_invalid_source_directory_falls_back_to_full(tmp_path, source_directory):
+    """소스 디렉터리 경로가 비어 있거나 형식이 잘못되면 전체 테스트를 실행한다."""
+    # given
+    commits = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
+    write_valid_testmondata(tmp_path)
+
+    # when
+    mode = run_select(
+        tmp_path,
+        SEED="false",
+        SOURCE_DIRECTORY=source_directory,
+        CACHE_KEY=f"key-{commits.testmon_sha}",
+        PR_BASE_SHA=commits.pr_base_sha,
+    )
+
+    # then
+    assert mode == "full"
+
+
+def test_added_file_under_source_directory_falls_back_to_full(tmp_path):
+    """PR에서 소스 디렉터리에 Python 파일을 추가하면 전체 테스트를 실행한다."""
+    # given
+    commits = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
+    new_file = tmp_path / "app/new_service.py"
+    new_file.write_text("added", encoding="utf-8")
+    run_git(tmp_path, "add", "app/new_service.py")
+    run_git(tmp_path, "commit", "-qm", "add file")
+    write_valid_testmondata(tmp_path)
+
+    # when
+    mode = run_select(
+        tmp_path,
+        SEED="false",
+        SOURCE_DIRECTORY="app",
+        CACHE_KEY=f"key-{commits.testmon_sha}",
+        PR_BASE_SHA=commits.pr_base_sha,
+    )
+
+    # then
+    assert mode == "full"
+
+
+def test_deleted_file_under_source_directory_falls_back_to_full(tmp_path):
+    """PR에서 소스 디렉터리의 Python 파일을 삭제하면 전체 테스트를 실행한다."""
+    # given
+    commits = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
+    run_git(tmp_path, "rm", "-q", "app/service.py")
+    run_git(tmp_path, "commit", "-qm", "delete file")
+    write_valid_testmondata(tmp_path)
+
+    # when
+    mode = run_select(
+        tmp_path,
+        SEED="false",
+        SOURCE_DIRECTORY="app",
+        CACHE_KEY=f"key-{commits.testmon_sha}",
+        PR_BASE_SHA=commits.pr_base_sha,
+    )
+
+    # then
+    assert mode == "full"
+
+
+def test_corrupted_checksum_falls_back_to_full(tmp_path):
+    """통계 파일의 SHA-256 해시가 저장된 값과 다르면 전체 테스트를 실행한다."""
+    # given
+    commits = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
+    write_valid_testmondata(tmp_path)
+    (tmp_path / ".testmondata").write_bytes(b"tampered")
+
+    # when
+    mode = run_select(
+        tmp_path,
+        SEED="false",
+        SOURCE_DIRECTORY="app",
+        CACHE_KEY=f"key-{commits.testmon_sha}",
+        PR_BASE_SHA=commits.pr_base_sha,
+    )
+
+    # then
+    assert mode == "full"
+
+
+def test_missing_testmondata_falls_back_to_full(tmp_path):
+    """통계 파일이 없으면 전체 테스트를 실행한다."""
+    # given
+    commits = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
+
+    # when
+    mode = run_select(
+        tmp_path,
+        SEED="false",
+        SOURCE_DIRECTORY="app",
+        CACHE_KEY=f"key-{commits.testmon_sha}",
+        PR_BASE_SHA=commits.pr_base_sha,
+    )
+
+    # then
+    assert mode == "full"
+
+
+def test_empty_testmondata_falls_back_to_full(tmp_path):
+    """통계 파일이 비어 있으면 전체 테스트를 실행한다."""
+    # given
+    commits = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
+    (tmp_path / ".testmondata").write_bytes(b"")
+    digest = hashlib.sha256(b"").hexdigest()
+    (tmp_path / ".testmondata.sha256").write_text(f"{digest}  .testmondata\n", encoding="utf-8")
+
+    # when
+    mode = run_select(
+        tmp_path,
+        SEED="false",
+        SOURCE_DIRECTORY="app",
+        CACHE_KEY=f"key-{commits.testmon_sha}",
+        PR_BASE_SHA=commits.pr_base_sha,
+    )
+
+    # then
+    assert mode == "full"
+
+
+@pytest.mark.parametrize("cache_key", ["", "key-not-a-sha"])
+def test_invalid_cache_key_falls_back_to_full(tmp_path, cache_key):
+    """캐시 키에 유효한 커밋 해시가 없으면 전체 테스트를 실행한다."""
+    # given
+    commits = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
+    write_valid_testmondata(tmp_path)
+
+    # when
+    mode = run_select(
+        tmp_path,
+        SEED="false",
+        SOURCE_DIRECTORY="app",
+        CACHE_KEY=cache_key,
+        PR_BASE_SHA=commits.pr_base_sha,
+    )
+
+    # then
+    assert mode == "full"
+
+
+def test_empty_pr_base_sha_falls_back_to_full_without_git_error(tmp_path):
+    """PR 기준 커밋 해시가 비어 있으면 git 오류 없이 전체 테스트를 실행한다."""
+    # given
+    commits = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
+    write_valid_testmondata(tmp_path)
+
+    # when
+    result = subprocess.run(
+        ["bash", SELECT_SCRIPT],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "FORCE_FULL_PATHS": "app/config.py",
+            "SEED": "false",
+            "SOURCE_DIRECTORY": "app",
+            "CACHE_KEY": f"key-{commits.testmon_sha}",
+            "PR_BASE_SHA": "",
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    # then
+    assert result.stdout.strip() == "full"
+    assert result.stderr == ""
+
+
+def test_non_ancestor_baseline_falls_back_to_full(tmp_path):
+    """통계를 수집한 커밋이 PR 기준 커밋의 이력에 없으면 전체 테스트를 실행한다."""
+    # given
+    commits = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
+    head = run_git(tmp_path, "rev-parse", "HEAD")
+    write_valid_testmondata(tmp_path)
+
+    # when
+    mode = run_select(
+        tmp_path,
+        SEED="false",
+        SOURCE_DIRECTORY="app",
+        CACHE_KEY=f"key-{head}",
+        PR_BASE_SHA=commits.pr_base_sha,
+    )
+
+    # then
+    assert mode == "full"
+
+
+def test_empty_diff_falls_back_to_full(tmp_path):
+    """통계를 수집한 커밋과 현재 커밋 사이에 파일 변경이 없으면 전체 테스트를 실행한다."""
+    # given
+    init_git_repo(tmp_path)
+    source = tmp_path / "app/service.py"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text("initial", encoding="utf-8")
+    run_git(tmp_path, "add", ".")
+    run_git(tmp_path, "commit", "-qm", "baseline")
+    commit = run_git(tmp_path, "rev-parse", "HEAD")
+    write_valid_testmondata(tmp_path)
+
+    # when
+    mode = run_select(
+        tmp_path,
+        SEED="false",
+        SOURCE_DIRECTORY="app",
+        CACHE_KEY=f"key-{commit}",
+        PR_BASE_SHA=commit,
+    )
+
+    # then
+    assert mode == "full"
+
+
+def create_repo_with_main_and_pr_commits(repo_dir: Path, main_changed_path: str) -> RepoCommits:
+    init_git_repo(repo_dir)
+    source = repo_dir / "app/service.py"
+    changed = repo_dir / main_changed_path
+    for file in (source, changed):
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("initial", encoding="utf-8")
+    run_git(repo_dir, "add", ".")
+    run_git(repo_dir, "commit", "-qm", "baseline")
+    testmon_sha = run_git(repo_dir, "rev-parse", "HEAD")
+
+    changed.write_text("main change", encoding="utf-8")
+    run_git(repo_dir, "commit", "-qam", "main")
+    pr_base_sha = run_git(repo_dir, "rev-parse", "HEAD")
+
+    source.write_text("pr change", encoding="utf-8")
+    run_git(repo_dir, "commit", "-qam", "pr")
+    return RepoCommits(testmon_sha=testmon_sha, pr_base_sha=pr_base_sha)
+
+
+def init_git_repo(repo_dir: Path) -> None:
+    run_git(repo_dir, "init", "-q")
+    run_git(repo_dir, "config", "user.email", "ci@example.com")
+    run_git(repo_dir, "config", "user.name", "CI")
+
+
+def write_valid_testmondata(repo_dir: Path) -> None:
+    (repo_dir / ".testmondata").write_bytes(b"seed")
+    digest = hashlib.sha256(b"seed").hexdigest()
+    (repo_dir / ".testmondata.sha256").write_text(f"{digest}  .testmondata\n", encoding="utf-8")
+
+
+def run_select(cwd: Path, **env_overrides: str) -> str:
+    return subprocess.check_output(
+        ["bash", SELECT_SCRIPT],
+        cwd=cwd,
+        env={**os.environ, "FORCE_FULL_PATHS": "app/config.py", **env_overrides},
+        text=True,
+    ).strip()
+
+
+def run_git(cwd: Path, *args: str) -> str:
+    return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
