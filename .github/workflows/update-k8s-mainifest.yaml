@@ -52,7 +52,9 @@ jobs:
           app-id: ${{ secrets.ALPHA_ACTIONS_APP_ID }}
           private-key: ${{ secrets.ALPHA_ACTIONS_APP_PRIVATE_KEY }}
           owner: ${{ steps.target-repository.outputs.owner }}
-          repositories: ${{ steps.target-repository.outputs.repository }}
+          repositories: |
+            ${{ steps.target-repository.outputs.repository }}
+            alpha-actions
 
       - name: Checkout alpha-actions
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -60,6 +62,8 @@ jobs:
           # https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#job-context
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
           path: alpha-actions
 
       - name: Set up uv
