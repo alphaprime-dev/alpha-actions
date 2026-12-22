@@ -12,14 +12,18 @@ SELECT_SCRIPT = REPO_ROOT / "pytest-testmon" / "select.sh"
 
 @dataclass(frozen=True)
 class RepoCommits:
-    baseline: str
-    pr_base: str
+    testmon_sha: str
+    pr_base_sha: str
 
 
 @pytest.mark.parametrize(
     ("path", "expected"),
     [
         ("app/service.py", "selective"),
+        ("app/contract/service.py", "selective"),
+        ("app/dto.py", "full"),
+        ("app/config.py", "full"),
+        ("app/domain/config.py", "selective"),
         ("app/notice/dto.py", "full"),
         ("app/account/dto/revenue.py", "full"),
         ("app/account/orm/user.py", "full"),
@@ -38,8 +42,9 @@ def test_changes_since_baseline(tmp_path, path, expected):
         tmp_path,
         SEED="false",
         SOURCE_DIRECTORY="app",
-        BASELINE_KEY=f"key-{commits.baseline}",
-        PR_BASE=commits.pr_base,
+        FORCE_FULL_PATHS="app/**/dto.py\napp/**/dto/**\napp/**/orm/**\napp/config.py\n",
+        CACHE_KEY=f"key-{commits.testmon_sha}",
+        PR_BASE_SHA=commits.pr_base_sha,
     )
 
     # then
@@ -62,6 +67,29 @@ def test_seed_mode_respects_cached_state(tmp_path, cached, expected):
     assert mode == expected
 
 
+@pytest.mark.parametrize(
+    ("paths", "expected"), [("", "full"), ("  ", "full"), ("app/config.py", "selective")]
+)
+def test_repository_policy(tmp_path, paths, expected):
+    """저장소가 전체 실행 경로를 지정해야 목록 밖의 모듈을 선별할 수 있다."""
+    # given
+    commits = create_repo_with_main_and_pr_commits(tmp_path, "app/dto.py")
+    write_valid_testmondata(tmp_path)
+
+    # when
+    mode = run_select(
+        tmp_path,
+        SEED="false",
+        SOURCE_DIRECTORY="app",
+        FORCE_FULL_PATHS=paths,
+        CACHE_KEY=f"key-{commits.testmon_sha}",
+        PR_BASE_SHA=commits.pr_base_sha,
+    )
+
+    # then
+    assert mode == expected
+
+
 def test_trailing_slash_in_source_directory_allows_selective(tmp_path):
     """소스 디렉터리 경로가 슬래시로 끝나도 관련 테스트를 선별한다."""
     # given
@@ -73,8 +101,8 @@ def test_trailing_slash_in_source_directory_allows_selective(tmp_path):
         tmp_path,
         SEED="false",
         SOURCE_DIRECTORY="app/",
-        BASELINE_KEY=f"key-{commits.baseline}",
-        PR_BASE=commits.pr_base,
+        CACHE_KEY=f"key-{commits.testmon_sha}",
+        PR_BASE_SHA=commits.pr_base_sha,
     )
 
     # then
@@ -93,8 +121,8 @@ def test_invalid_source_directory_falls_back_to_full(tmp_path, source_directory)
         tmp_path,
         SEED="false",
         SOURCE_DIRECTORY=source_directory,
-        BASELINE_KEY=f"key-{commits.baseline}",
-        PR_BASE=commits.pr_base,
+        CACHE_KEY=f"key-{commits.testmon_sha}",
+        PR_BASE_SHA=commits.pr_base_sha,
     )
 
     # then
@@ -116,8 +144,8 @@ def test_added_file_under_source_directory_falls_back_to_full(tmp_path):
         tmp_path,
         SEED="false",
         SOURCE_DIRECTORY="app",
-        BASELINE_KEY=f"key-{commits.baseline}",
-        PR_BASE=commits.pr_base,
+        CACHE_KEY=f"key-{commits.testmon_sha}",
+        PR_BASE_SHA=commits.pr_base_sha,
     )
 
     # then
@@ -137,8 +165,8 @@ def test_deleted_file_under_source_directory_falls_back_to_full(tmp_path):
         tmp_path,
         SEED="false",
         SOURCE_DIRECTORY="app",
-        BASELINE_KEY=f"key-{commits.baseline}",
-        PR_BASE=commits.pr_base,
+        CACHE_KEY=f"key-{commits.testmon_sha}",
+        PR_BASE_SHA=commits.pr_base_sha,
     )
 
     # then
@@ -157,8 +185,8 @@ def test_corrupted_checksum_falls_back_to_full(tmp_path):
         tmp_path,
         SEED="false",
         SOURCE_DIRECTORY="app",
-        BASELINE_KEY=f"key-{commits.baseline}",
-        PR_BASE=commits.pr_base,
+        CACHE_KEY=f"key-{commits.testmon_sha}",
+        PR_BASE_SHA=commits.pr_base_sha,
     )
 
     # then
@@ -175,8 +203,8 @@ def test_missing_testmondata_falls_back_to_full(tmp_path):
         tmp_path,
         SEED="false",
         SOURCE_DIRECTORY="app",
-        BASELINE_KEY=f"key-{commits.baseline}",
-        PR_BASE=commits.pr_base,
+        CACHE_KEY=f"key-{commits.testmon_sha}",
+        PR_BASE_SHA=commits.pr_base_sha,
     )
 
     # then
@@ -195,8 +223,8 @@ def test_non_ancestor_baseline_falls_back_to_full(tmp_path):
         tmp_path,
         SEED="false",
         SOURCE_DIRECTORY="app",
-        BASELINE_KEY=f"key-{head}",
-        PR_BASE=commits.pr_base,
+        CACHE_KEY=f"key-{head}",
+        PR_BASE_SHA=commits.pr_base_sha,
     )
 
     # then
@@ -220,8 +248,8 @@ def test_empty_diff_falls_back_to_full(tmp_path):
         tmp_path,
         SEED="false",
         SOURCE_DIRECTORY="app",
-        BASELINE_KEY=f"key-{commit}",
-        PR_BASE=commit,
+        CACHE_KEY=f"key-{commit}",
+        PR_BASE_SHA=commit,
     )
 
     # then
@@ -237,15 +265,15 @@ def create_repo_with_main_and_pr_commits(repo_dir: Path, main_changed_path: str)
         file.write_text("initial", encoding="utf-8")
     run_git(repo_dir, "add", ".")
     run_git(repo_dir, "commit", "-qm", "baseline")
-    baseline = run_git(repo_dir, "rev-parse", "HEAD")
+    testmon_sha = run_git(repo_dir, "rev-parse", "HEAD")
 
     changed.write_text("main change", encoding="utf-8")
     run_git(repo_dir, "commit", "-qam", "main")
-    base = run_git(repo_dir, "rev-parse", "HEAD")
+    pr_base_sha = run_git(repo_dir, "rev-parse", "HEAD")
 
     source.write_text("pr change", encoding="utf-8")
     run_git(repo_dir, "commit", "-qam", "pr")
-    return RepoCommits(baseline=baseline, pr_base=base)
+    return RepoCommits(testmon_sha=testmon_sha, pr_base_sha=pr_base_sha)
 
 
 def init_git_repo(repo_dir: Path) -> None:
@@ -264,7 +292,7 @@ def run_select(cwd: Path, **env_overrides: str) -> str:
     return subprocess.check_output(
         ["bash", SELECT_SCRIPT],
         cwd=cwd,
-        env=dict(os.environ, **env_overrides),
+        env={**os.environ, "FORCE_FULL_PATHS": "app/config.py", **env_overrides},
         text=True,
     ).strip()
 

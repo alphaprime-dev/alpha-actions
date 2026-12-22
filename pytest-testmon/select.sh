@@ -1,29 +1,36 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-baseline_key=${BASELINE_KEY:-}
+cache_key=${CACHE_KEY:-}
 seed=${SEED:-false}
 cached=${CACHED:-false}
 source_dir=${SOURCE_DIRECTORY:-}
 source_dir=${source_dir%/}
-pr_base=${PR_BASE:-}
+pr_base_sha=${PR_BASE_SHA:-}
 
-baseline=${baseline_key##*-}
+testmon_sha=${cache_key##*-}
+# Git interprets ** across directories and * within one path component.
+paths=()
+while IFS= read -r pattern; do
+  [[ "$pattern" =~ [^[:space:]] ]] && paths+=(":(top,glob)$pattern")
+done <<< "${FORCE_FULL_PATHS:-}"
+
 if [[ "$seed" == true ]]; then
   if [[ "$cached" == true ]]; then
     echo cached
   else
     echo seed
   fi
-elif [[ "$baseline" =~ ^[0-9a-f]{40}$ && -s .testmondata ]] &&
+elif [[ "$testmon_sha" =~ ^[0-9a-f]{40}$ && -s .testmondata ]] &&
      [[ "$source_dir" =~ ^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*$ ]] &&
-     git merge-base --is-ancestor "$baseline" "$pr_base" &&
-     git merge-base --is-ancestor "$pr_base" HEAD &&
-     files=$(git diff --no-renames --name-only "$baseline" HEAD) &&
-     git diff --quiet --no-renames --diff-filter=ACDRTUXB "$baseline" HEAD &&
+     git merge-base --is-ancestor "$testmon_sha" "$pr_base_sha" &&
+     git merge-base --is-ancestor "$pr_base_sha" HEAD &&
+     files=$(git diff --no-renames --name-only "$testmon_sha" HEAD) &&
+     git diff --quiet --no-renames --diff-filter=ACDRTUXB "$testmon_sha" HEAD &&
      [[ -n "$files" ]] &&
      ! grep -Evq "^$source_dir/[-a-zA-Z0-9_/]+[.]py$" <<< "$files" &&
-     ! grep -Eiq '(fixture|schema|/dtos?(/|\.py$)|migration|alembic|config|setting|conftest|__init__|contract|/orm(/|\.py$)|/models?(/|\.)|/data/|/resources?/)' <<< "$files" &&
+     (( ${#paths[@]} > 0 )) &&
+     git diff --quiet --no-renames "$testmon_sha" HEAD -- "${paths[@]}" &&
      sha256sum --check --status .testmondata.sha256; then
   echo selective
 else

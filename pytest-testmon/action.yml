@@ -8,6 +8,9 @@ inputs:
   source-directory:
     description: Application package relative to the repository root
     required: true
+  force-full-paths:
+    description: Repository-relative Git globs, one per line. Empty input forces the full suite.
+    required: true
   seed:
     description: Collect a baseline on a main push or schedule
     default: 'false'
@@ -47,8 +50,9 @@ runs:
       shell: bash
       env:
         SOURCE_DIRECTORY: ${{ inputs.source-directory }}
-        PR_BASE: ${{ github.event.pull_request.base.sha }}
-        BASELINE_KEY: ${{ steps.baseline.outputs.cache-matched-key }}
+        FORCE_FULL_PATHS: ${{ inputs.force-full-paths }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        CACHE_KEY: ${{ steps.baseline.outputs.cache-matched-key }}
         SEED: ${{ inputs.seed == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
         CACHED: ${{ github.event_name == 'schedule' && steps.baseline.outputs.cache-hit == 'true' }}
       run: |
