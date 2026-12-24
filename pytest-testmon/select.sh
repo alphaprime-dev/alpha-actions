@@ -25,11 +25,19 @@ finish() {
 
 fallback=full
 if [[ "${REFRESH:-false}" == true ]]; then
+  if [[ "$cached" == true ]]; then
+    if [[ ! -s .testmondata ]] || ! sha256sum --check --status .testmondata.sha256; then
+      echo "::error::Invalid exact baseline. Delete cache $cache_key before retrying." >&2
+      exit 1
+    fi
+    [[ "$seed" != true ]] || finish cached "Exact baseline already cached"
+    finish full "Exact baseline already cached"
+  fi
   fallback=seed
 fi
-if [[ "$seed" == true ]]; then
+if [[ "$seed" == true && "${REFRESH:-false}" != true ]]; then
   [[ "$cached" != true ]] || finish cached "Exact baseline already cached"
-  [[ "${REFRESH:-false}" == true ]] || finish seed "Collect a new baseline from the full suite"
+  finish seed "Collect a new baseline from the full suite"
 fi
 
 [[ -n "$pr_base_sha" ]] || finish "$fallback" "No PR base"
@@ -47,9 +55,8 @@ git diff --quiet --no-renames "$testmon_sha" HEAD -- "${paths[@]}" ||
 
 changes=$(git diff --no-renames --name-status "$testmon_sha" HEAD) ||
   finish "$fallback" "Cannot read changed paths"
-[[ -n "$changes" || "${REFRESH:-false}" == true ]] || finish "$fallback" "No changed paths"
+[[ -n "$changes" ]] || finish "$fallback" "No changed paths"
 while IFS=$'\t' read -r status file; do
-  [[ -n "$status" ]] || continue
   if [[ "$status" == M && "$file" =~ ^$source_dir/[-a-zA-Z0-9_/]+[.]py$ ]]; then
     continue
   fi

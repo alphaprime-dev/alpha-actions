@@ -432,3 +432,15 @@ def test_refresh_only_rebuilds_unusable_baselines(tmp_path, changed, scheduled, 
 
     # then
     assert mode == expected
+
+
+def test_invalid_exact_baseline_reports_recovery(tmp_path, capfd):
+    """예약 갱신에서 손상된 동일 키를 발견하면 캐시 삭제를 안내하고 실패한다."""
+    # given
+    write_valid_testmondata(tmp_path)
+    (tmp_path / ".testmondata").write_bytes(b"tampered")
+
+    # when / then
+    with pytest.raises(subprocess.CalledProcessError):
+        run_select(tmp_path, SEED="true", CACHED="true", REFRESH="true")
+    assert "Delete cache" in capfd.readouterr().err
