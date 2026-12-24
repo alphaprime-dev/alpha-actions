@@ -406,7 +406,7 @@ def run_git(cwd: Path, *args: str) -> str:
 
 
 @pytest.mark.parametrize(
-    ("changed", "scheduled", "expected"),
+    ("changed", "seed", "expected"),
     [
         ("app/service.py", "false", "full"),
         ("app/service.py", "true", "cached"),
@@ -414,8 +414,8 @@ def run_git(cwd: Path, *args: str) -> str:
         ("tests/conftest.py", "true", "seed"),
     ],
 )
-def test_refresh_only_rebuilds_unusable_baselines(tmp_path, changed, scheduled, expected):
-    """기준 통계가 유효하면 main 전체 실행은 유지하고 예약 수집은 건너뛴다."""
+def test_refresh_only_rebuilds_unusable_baselines(tmp_path, changed, seed, expected):
+    """통계가 유효하면 수집 전용 실행을 생략하고 일반 실행은 유지한다."""
     # given
     commits = create_repo_with_main_and_pr_commits(tmp_path, changed)
     write_valid_testmondata(tmp_path)
@@ -424,7 +424,7 @@ def test_refresh_only_rebuilds_unusable_baselines(tmp_path, changed, scheduled, 
     mode = run_select(
         tmp_path,
         REFRESH="true",
-        SEED=scheduled,
+        SEED=seed,
         SOURCE_DIRECTORY="app",
         CACHE_KEY=f"key-{commits.testmon_sha}",
         PR_BASE_SHA=run_git(tmp_path, "rev-parse", "HEAD"),

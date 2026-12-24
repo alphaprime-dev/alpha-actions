@@ -15,7 +15,7 @@ inputs:
     description: tests/ 아래 test_*.py 파일 추가와 수정도 선별 실행 대상으로 허용합니다.
     default: 'false'
   seed:
-    description: main push 또는 schedule 실행 시 기준 통계를 수집할지 여부
+    description: main push 또는 schedule에서 통계를 수집합니다. refresh-on-push와 함께 켜면 호환 통계가 있을 때 실행을 생략합니다.
     default: 'false'
   refresh-on-push:
     description: main push에서 기존 통계로 선별할 수 없을 때만 전체 실행과 함께 통계를 갱신합니다.
@@ -25,7 +25,7 @@ inputs:
     default: 'false'
 outputs:
   mode:
-    description: 실행 모드(full, selective, seed 또는 예약 실행 시 이미 통계가 존재하는 cached)
+    description: 실행 모드(full, selective, seed 또는 호환 통계를 재사용하는 cached)
     value: ${{ steps.select.outputs.mode }}
   key:
     description: seed 성공 후 pytest-testmon/save에 전달할 캐시 키
@@ -36,7 +36,14 @@ runs:
     - name: Resolve Python runtime
       id: runtime
       shell: bash
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
       run: |
+        if [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REF" == refs/pull/*/merge &&
+              "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]; then
+          BASE_SHA=$(git rev-parse --verify HEAD^1 || echo "$BASE_SHA")
+        fi
+        echo "base=$BASE_SHA" >> "$GITHUB_OUTPUT"
         python_path=$(uv python find)
         version=$("$python_path" -V)
         echo "prefix=testmon-v1-${{ runner.os }}-${{ runner.arch }}-$version-${{ hashFiles('uv.lock') }}-" >> "$GITHUB_OUTPUT"
@@ -51,7 +58,7 @@ runs:
           .testmondata
           .testmondata.sha256
         lookup-only: ${{ github.event_name == 'schedule' && inputs.refresh-on-push != 'true' }}
-        key: ${{ steps.runtime.outputs.prefix }}${{ github.event.pull_request.base.sha || github.sha }}
+        key: ${{ steps.runtime.outputs.prefix }}${{ steps.runtime.outputs.base || github.sha }}
         restore-keys: ${{ (github.event_name != 'schedule' || inputs.refresh-on-push == 'true') && inputs.allow-ancestor == 'true' && steps.runtime.outputs.prefix || '' }}
     - name: Select pytest mode
       id: select
@@ -60,10 +67,10 @@ runs:
         INCLUDE_TESTS: ${{ inputs.include-tests }}
         SOURCE_DIRECTORY: ${{ inputs.source-directory }}
         FORCE_FULL_PATHS: ${{ inputs.force-full-paths }}
-        PR_BASE_SHA: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/main' && github.sha) || '' }}
+        PR_BASE_SHA: ${{ steps.runtime.outputs.base || (github.ref == 'refs/heads/main' && github.sha) || '' }}
         REFRESH: ${{ inputs.refresh-on-push == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
         CACHE_KEY: ${{ steps.baseline.outputs.cache-matched-key }}
-        SEED: ${{ inputs.seed == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'push' && inputs.refresh-on-push != 'true')) }}
+        SEED: ${{ inputs.seed == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'push') }}
         CACHED: ${{ steps.baseline.outputs.cache-hit == 'true' }}
       run: |
         if [[ -n "$CACHE_KEY" ]]; then
