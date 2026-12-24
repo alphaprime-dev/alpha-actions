@@ -27,6 +27,7 @@ class RepoCommits:
         ("app/notice/dto.py", "full"),
         ("app/account/dto/revenue.py", "full"),
         ("tests/data/input.json", "full"),
+        ("tests/test_service.py", "full"),
         ("uv.lock", "full"),
     ],
 )
@@ -126,6 +127,41 @@ def test_invalid_source_directory_falls_back_to_full(tmp_path, source_directory)
 
     # then
     assert mode == "full"
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("tests/mail/test_email.py", "selective"),
+        ("tests/conftest.py", "full"),
+        ("tests/fixtures/mail.py", "full"),
+        ("tests/test_data.json", "full"),
+        ("tests/test_policy.py", "full"),
+    ],
+)
+def test_test_changes_respect_repository_policy(tmp_path, path, expected):
+    """테스트 선별을 켜면 일반 테스트 추가·수정만 허용하고 전체 실행 경로를 우선한다."""
+    # given
+    commits = create_repo_with_main_and_pr_commits(tmp_path, "tests/test_existing.py")
+    added = tmp_path / path
+    added.parent.mkdir(parents=True, exist_ok=True)
+    added.write_text("added", encoding="utf-8")
+    run_git(tmp_path, "add", path)
+    run_git(tmp_path, "commit", "-qm", "add file")
+    write_valid_testmondata(tmp_path)
+
+    # when
+    mode = run_select(
+        tmp_path,
+        SOURCE_DIRECTORY="app",
+        INCLUDE_TESTS="true",
+        FORCE_FULL_PATHS="tests/test_policy.py",
+        CACHE_KEY=f"key-{commits.testmon_sha}",
+        PR_BASE_SHA=commits.pr_base_sha,
+    )
+
+    # then
+    assert mode == expected
 
 
 def test_added_file_under_source_directory_falls_back_to_full(tmp_path):
@@ -367,3 +403,32 @@ def run_select(cwd: Path, **env_overrides: str) -> str:
 
 def run_git(cwd: Path, *args: str) -> str:
     return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
+
+
+@pytest.mark.parametrize(
+    ("changed", "scheduled", "expected"),
+    [
+        ("app/service.py", "false", "full"),
+        ("app/service.py", "true", "cached"),
+        ("uv.lock", "false", "seed"),
+        ("tests/conftest.py", "true", "seed"),
+    ],
+)
+def test_refresh_only_rebuilds_unusable_baselines(tmp_path, changed, scheduled, expected):
+    """기준 통계가 유효하면 main 전체 실행은 유지하고 예약 수집은 건너뛴다."""
+    # given
+    commits = create_repo_with_main_and_pr_commits(tmp_path, changed)
+    write_valid_testmondata(tmp_path)
+
+    # when
+    mode = run_select(
+        tmp_path,
+        REFRESH="true",
+        SEED=scheduled,
+        SOURCE_DIRECTORY="app",
+        CACHE_KEY=f"key-{commits.testmon_sha}",
+        PR_BASE_SHA=run_git(tmp_path, "rev-parse", "HEAD"),
+    )
+
+    # then
+    assert mode == expected

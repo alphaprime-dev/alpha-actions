@@ -2,7 +2,7 @@ name: Select pytest tests
 description: >-
   uv 프로젝트에서 추적 중인 Python 파일 변경을 기준으로 main의 호환 통계를 사용해 테스트를 선별합니다.
   기준 커밋과 PR 기준 커밋이 포함된 Git 이력(예: fetch-depth: 0)이 필요합니다.
-  seed와 selective 모드에서는 이후 단계의 PYTHONPATH와 PYTEST_ADDOPTS에 값을 추가하므로,
+  seed와 mode가 full이 아닐 때는 이후 단계의 PYTHONPATH와 PYTEST_ADDOPTS에 값을 추가하므로,
   호출 측에서 mode가 full이 아닐 때 --cov 옵션을 비활성화해야 합니다.
 inputs:
   source-directory:
@@ -11,8 +11,14 @@ inputs:
   force-full-paths:
     description: 저장소 루트 기준 Git glob 목록(한 줄에 하나씩 지정). 비어 있으면 전체 테스트를 실행합니다.
     required: true
+  include-tests:
+    description: tests/ 아래 test_*.py 파일 추가와 수정도 선별 실행 대상으로 허용합니다.
+    default: 'false'
   seed:
     description: main push 또는 schedule 실행 시 기준 통계를 수집할지 여부
+    default: 'false'
+  refresh-on-push:
+    description: main push에서 기존 통계로 선별할 수 없을 때만 전체 실행과 함께 통계를 갱신합니다.
     default: 'false'
   allow-ancestor:
     description: 이전 main 기준 통계 이후의 누적 변경사항까지 검사할지 여부
@@ -36,27 +42,34 @@ runs:
         echo "prefix=testmon-v1-${{ runner.os }}-${{ runner.arch }}-$version-${{ hashFiles('uv.lock') }}-" >> "$GITHUB_OUTPUT"
     - name: Restore testmon baseline
       id: baseline
-      if: github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.base_ref == 'main')
+      if: >-
+        (inputs.refresh-on-push == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+        github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.base_ref == 'main')
       uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
       with:
         path: |
           .testmondata
           .testmondata.sha256
-        lookup-only: ${{ github.event_name == 'schedule' }}
+        lookup-only: ${{ github.event_name == 'schedule' && inputs.refresh-on-push != 'true' }}
         key: ${{ steps.runtime.outputs.prefix }}${{ github.event.pull_request.base.sha || github.sha }}
-        restore-keys: ${{ github.event_name == 'pull_request' && inputs.allow-ancestor == 'true' && steps.runtime.outputs.prefix || '' }}
+        restore-keys: ${{ (github.event_name != 'schedule' || inputs.refresh-on-push == 'true') && inputs.allow-ancestor == 'true' && steps.runtime.outputs.prefix || '' }}
     - name: Select pytest mode
       id: select
       shell: bash
       env:
+        INCLUDE_TESTS: ${{ inputs.include-tests }}
         SOURCE_DIRECTORY: ${{ inputs.source-directory }}
         FORCE_FULL_PATHS: ${{ inputs.force-full-paths }}
-        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/main' && github.sha) || '' }}
+        REFRESH: ${{ inputs.refresh-on-push == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
         CACHE_KEY: ${{ steps.baseline.outputs.cache-matched-key }}
         SEED: ${{ inputs.seed == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
         CACHED: ${{ github.event_name == 'schedule' && steps.baseline.outputs.cache-hit == 'true' }}
       run: |
         mode=$(bash "$GITHUB_ACTION_PATH/select.sh")
+        if [[ "$mode" == seed ]]; then
+          rm -f .testmondata .testmondata.sha256
+        fi
         echo "mode=$mode" >> "$GITHUB_OUTPUT"
         case "$mode" in
           seed) option=--testmon-noselect ;;

@@ -15,25 +15,52 @@ while IFS= read -r pattern; do
   [[ "$pattern" =~ [^[:space:]] ]] && paths+=(":(top,glob)$pattern")
 done <<< "${FORCE_FULL_PATHS:-}"
 
-if [[ "$seed" == true ]]; then
-  if [[ "$cached" == true ]]; then
-    echo cached
-  else
-    echo seed
+finish() {
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    printf '### pytest: %s\n%s\n' "$1" "$2" >> "$GITHUB_STEP_SUMMARY"
   fi
-elif [[ "$testmon_sha" =~ ^[0-9a-f]{40}$ && -s .testmondata ]] &&
-     [[ "$source_dir" =~ ^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*$ ]] &&
-     [[ "$pr_base_sha" =~ ^[0-9a-f]{40}$ ]] &&
-     git merge-base --is-ancestor "$testmon_sha" "$pr_base_sha" &&
-     git merge-base --is-ancestor "$pr_base_sha" HEAD &&
-     files=$(git diff --no-renames --name-only "$testmon_sha" HEAD) &&
-     git diff --quiet --no-renames --diff-filter=ACDRTUXB "$testmon_sha" HEAD &&
-     [[ -n "$files" ]] &&
-     ! grep -Evq "^$source_dir/[-a-zA-Z0-9_/]+[.]py$" <<< "$files" &&
-     (( ${#paths[@]} > 0 )) &&
-     git diff --quiet --no-renames "$testmon_sha" HEAD -- "${paths[@]}" &&
-     sha256sum --check --status .testmondata.sha256; then
-  echo selective
-else
-  echo full
+  echo "$1"
+  exit 0
+}
+
+fallback=full
+if [[ "${REFRESH:-false}" == true ]]; then
+  fallback=seed
 fi
+if [[ "$seed" == true ]]; then
+  [[ "$cached" != true ]] || finish cached "Exact baseline already cached"
+  [[ "${REFRESH:-false}" == true ]] || finish seed "Collect a new baseline from the full suite"
+fi
+
+[[ -n "$pr_base_sha" ]] || finish "$fallback" "No PR base"
+[[ "$testmon_sha" =~ ^[0-9a-f]{40}$ && -s .testmondata ]] || finish "$fallback" "No compatible cache"
+[[ "$source_dir" =~ ^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*$ && ${#paths[@]} -gt 0 ]] ||
+  finish "$fallback" "Missing or invalid path policy"
+if [[ ! "$pr_base_sha" =~ ^[0-9a-f]{40}$ ]] ||
+   ! git merge-base --is-ancestor "$testmon_sha" "$pr_base_sha" ||
+   ! git merge-base --is-ancestor "$pr_base_sha" HEAD; then
+  finish "$fallback" "Cached commit is outside the comparison history"
+fi
+sha256sum --check --status .testmondata.sha256 || finish "$fallback" "Invalid cache checksum"
+git diff --quiet --no-renames "$testmon_sha" HEAD -- "${paths[@]}" ||
+  finish "$fallback" "Change matches force-full-paths"
+
+changes=$(git diff --no-renames --name-status "$testmon_sha" HEAD) ||
+  finish "$fallback" "Cannot read changed paths"
+[[ -n "$changes" || "${REFRESH:-false}" == true ]] || finish "$fallback" "No changed paths"
+while IFS=$'\t' read -r status file; do
+  [[ -n "$status" ]] || continue
+  if [[ "$status" == M && "$file" =~ ^$source_dir/[-a-zA-Z0-9_/]+[.]py$ ]]; then
+    continue
+  fi
+  if [[ "${INCLUDE_TESTS:-false}" == true && "$status" =~ ^[AM]$ &&
+        "$file" =~ ^tests/([-a-zA-Z0-9_]+/)*test_[-a-zA-Z0-9_]+[.]py$ ]]; then
+    continue
+  fi
+  finish "$fallback" "Unsupported file type or change outside selectable paths"
+done <<< "$changes"
+if [[ "${REFRESH:-false}" == true ]]; then
+  [[ "$seed" != true ]] || finish cached "Compatible baseline $testmon_sha retained"
+  finish full "Compatible baseline $testmon_sha retained"
+fi
+finish selective "Using cached baseline $testmon_sha"
