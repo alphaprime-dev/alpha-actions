@@ -32,7 +32,7 @@ if [[ -z "$run_id" ]]; then
   exit 0
 fi
 
-if gh api "$api/runs/$run_id/jobs" 2>/dev/null \
+if gh api --paginate "$api/runs/$run_id/jobs" 2>/dev/null \
   | jq -r --arg job "$job_name" --arg step "$step_name" '
       .jobs[]
       | select(.name == $job and .conclusion == "success")

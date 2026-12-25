@@ -18,7 +18,7 @@ inputs:
     description: tests/ 아래 test_*.py 파일 추가와 수정도 선별 실행 대상으로 허용합니다.
     default: 'false'
   allow-added-source:
-    description: source-directory 아래 신규 .py 파일 추가도 선별 실행 대상으로 허용합니다(동적 탐색 경로는 force-full-paths에 지정해야 합니다).
+    description: source-directory 아래 신규 .py 파일 추가도 선별 실행 대상으로 허용합니다(__init__.py 추가는 항상 전체 실행하며, 동적 탐색 경로는 force-full-paths에 지정해야 합니다).
     default: 'false'
   seed:
     description: main push 또는 schedule에서 통계를 수집합니다. refresh-on-push와 함께 켜면 호환 통계가 있을 때 실행을 생략합니다.
@@ -27,7 +27,7 @@ inputs:
     description: main push에서 기존 통계로 선별할 수 없을 때만 전체 실행과 함께 통계를 갱신합니다.
     default: 'false'
   max-drift-files:
-    description: refresh-on-push 또는 schedule에서 기준 통계 이후 누적 변경 파일 수가 이 값 이상이면 통계를 새로 수집합니다(0이면 비활성화).
+    description: refresh-on-push가 켜진 main push 또는 schedule에서 기준 통계 이후 누적 변경 파일 수가 이 값 이상이면 통계를 새로 수집합니다(0이면 비활성화, 이전 기준 통계 비교에는 allow-ancestor도 필요합니다).
     default: '0'
   allow-ancestor:
     description: 이전 main 기준 통계 이후의 누적 변경사항까지 검사할지 여부
@@ -86,7 +86,7 @@ runs:
         CACHED: ${{ steps.baseline.outputs.cache-hit == 'true' }}
       run: |
         if [[ -n "$CACHE_KEY" ]]; then
-          echo "Restored testmon baseline: ${CACHE_KEY##*-}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Matched testmon baseline: ${CACHE_KEY##*-}" >> "$GITHUB_STEP_SUMMARY"
         fi
         mode=$(bash "$GITHUB_ACTION_PATH/select.sh")
         if [[ "$mode" == seed ]]; then

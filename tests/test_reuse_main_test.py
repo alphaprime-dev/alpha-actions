@@ -27,22 +27,51 @@ def test_action_manifests_are_valid_yaml(manifest):
     assert "runs" in data
 
 
-def test_reuses_passing_main_run_and_writes_summary(tmp_path):
-    """릴리스 태그 푸시에서 같은 커밋의 main 테스트와 지정 단계가 모두 성공하면 재사용한다."""
+@pytest.mark.parametrize(
+    "jobs_pages",
+    [
+        [
+            {
+                "jobs": [
+                    {
+                        "name": "unit-test",
+                        "conclusion": "success",
+                        "steps": [{"name": "Run Unit Test", "conclusion": "success"}],
+                    }
+                ]
+            }
+        ],
+        [
+            {
+                "jobs": [
+                    {
+                        "name": "lint",
+                        "conclusion": "success",
+                        "steps": [{"name": "ruff", "conclusion": "success"}],
+                    }
+                ]
+            },
+            {
+                "jobs": [
+                    {
+                        "name": "unit-test",
+                        "conclusion": "success",
+                        "steps": [{"name": "Run Unit Test", "conclusion": "success"}],
+                    }
+                ]
+            },
+        ],
+    ],
+    ids=["first-page", "second-page"],
+)
+def test_reuses_passing_main_run_and_writes_summary(tmp_path, jobs_pages):
+    """같은 커밋의 main 테스트와 지정 단계가 성공하면 페이지 위치와 무관하게 재사용한다."""
     # given
     summary = tmp_path / "summary.md"
     fake_bin = install_fake_gh(
         tmp_path,
         runs_payload={"workflow_runs": [{"id": 12345, "conclusion": "success"}]},
-        jobs_payload={
-            "jobs": [
-                {
-                    "name": "unit-test",
-                    "conclusion": "success",
-                    "steps": [{"name": "Run Unit Test", "conclusion": "success"}],
-                }
-            ]
-        },
+        jobs_pages=jobs_pages,
     )
 
     # when
@@ -95,7 +124,7 @@ def test_reuses_passing_main_run_and_writes_summary(tmp_path):
 def test_does_not_reuse_when_main_test_step_did_not_succeed(tmp_path, runs_payload, jobs_payload):
     """main 실행이 없거나 실패했거나 테스트 단계가 생략됐으면 재사용하지 않는다."""
     # given
-    fake_bin = install_fake_gh(tmp_path, runs_payload=runs_payload, jobs_payload=jobs_payload)
+    fake_bin = install_fake_gh(tmp_path, runs_payload=runs_payload, jobs_pages=[jobs_payload])
 
     # when
     reused = run_check(fake_bin)
@@ -126,6 +155,7 @@ def test_does_not_reuse_when_gh_api_fails(tmp_path):
         ("pull_request", "refs/pull/1/merge"),
         ("push", "refs/heads/main"),
         ("schedule", "refs/heads/main"),
+        ("workflow_dispatch", "refs/tags/v1.0.0"),
     ],
 )
 def test_skips_lookup_for_non_tag_events(tmp_path, event_name, ref):
@@ -146,20 +176,33 @@ def test_skips_lookup_for_non_tag_events(tmp_path, event_name, ref):
     assert not marker.exists()
 
 
-def install_fake_gh(tmp_path: Path, runs_payload: dict, jobs_payload: dict) -> Path:
+def install_fake_gh(
+    tmp_path: Path,
+    runs_payload: dict,
+    jobs_pages: list[dict],
+    *,
+    workflow: str = "test.yaml",
+    run_id: int = 12345,
+) -> Path:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     runs_file = tmp_path / "runs.json"
     jobs_file = tmp_path / "jobs.json"
     runs_file.write_text(json.dumps(runs_payload), encoding="utf-8")
-    jobs_file.write_text(json.dumps(jobs_payload), encoding="utf-8")
+    jobs_text = "\n".join(json.dumps(page) for page in jobs_pages) + "\n"
+    jobs_file.write_text(jobs_text, encoding="utf-8")
 
+    expected_runs_url = (
+        f"repos/alphaprime-dev/example/actions/workflows/{workflow}/runs"
+        f"?branch=main&event=push&head_sha={COMMIT_SHA}&per_page=1"
+    )
+    expected_jobs_url = f"repos/alphaprime-dev/example/actions/runs/{run_id}/jobs"
     gh = fake_bin / "gh"
     gh.write_text(
         "#!/usr/bin/env bash\n"
-        'case "$2" in\n'
-        f'  *"/runs?"*) cat "{runs_file}" ;;\n'
-        f'  *"/jobs") cat "{jobs_file}" ;;\n'
+        'case "$*" in\n'
+        f'  "api {expected_runs_url}") cat "{runs_file}" ;;\n'
+        f'  "api --paginate {expected_jobs_url}") cat "{jobs_file}" ;;\n'
         "  *) exit 1 ;;\n"
         "esac\n",
         encoding="utf-8",

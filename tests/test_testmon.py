@@ -589,12 +589,13 @@ def test_refresh_rebuilds_baseline_when_drift_reaches_limit(tmp_path, max_drift,
     ("allow_added", "path", "expected"),
     [
         ("true", "app/new_service.py", "selective"),
+        ("true", "app/service/__init__.py", "full"),
         ("true", "app/dto.py", "full"),
         ("false", "app/new_service.py", "full"),
     ],
 )
 def test_allow_added_source_option_respects_force_full_paths(tmp_path, allow_added, path, expected):
-    """allow-added-source를 켜면 신규 소스 파일 추가를 선별하되 전체 실행 경로를 우선한다."""
+    """allow-added-source를 켜도 __init__.py 추가와 전체 실행 경로는 전체 실행으로 폴백한다."""
     # given
     commits = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
     added = tmp_path / path
