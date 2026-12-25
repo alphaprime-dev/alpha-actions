@@ -1,0 +1,24 @@
+name: Report Python coverage
+description: >-
+  전체 테스트에서 커버리지를 수집한 경우에만 python-coverage-comment-action 컨테이너를 빌드하고 실행합니다.
+  선별 실행·통계 재사용·릴리스 재사용 시 잡 시작 단계의 불필요한 Docker 빌드를 건너뜁니다.
+inputs:
+  github-token:
+    description: 커버리지 코멘트와 main 배지 갱신에 사용할 GitHub 토큰
+    required: false
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - uses: py-cov-action/python-coverage-comment-action@50d15ff8768f6d897b04e5a0805bd1a98f7096c4 # v3
+      # Keep checkout read-only; authenticate coverage Git operations on main pushes.
+      env:
+        GIT_CONFIG_COUNT: ${{ github.ref == 'refs/heads/main' && '2' || '0' }}
+        GIT_CONFIG_KEY_0: credential.helper
+        GIT_CONFIG_VALUE_0: ""
+        GIT_CONFIG_KEY_1: credential.https://github.com.helper
+        GIT_CONFIG_VALUE_1: >-
+          !f() { if [ "$1" = get ]; then printf "username=x-access-token\npassword=%s\n" "$GITHUB_TOKEN"; fi; }; f
+        GIT_TERMINAL_PROMPT: "0"
+      with:
+        GITHUB_TOKEN: ${{ inputs.github-token }}

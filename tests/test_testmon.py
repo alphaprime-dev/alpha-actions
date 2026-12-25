@@ -444,3 +444,142 @@ def test_invalid_exact_baseline_reports_recovery(tmp_path, capfd):
     with pytest.raises(subprocess.CalledProcessError):
         run_select(tmp_path, SEED="true", CACHED="true", REFRESH="true")
     assert "Delete cache" in capfd.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("source_directory", "changed", "expected"),
+    [
+        ("app\ncelery_app\nscripts/\n", "celery_app/tasks.py", "selective"),
+        ("app\ncelery_app\nscripts/\n", "scripts/price/update.py", "selective"),
+        ("app\ncelery_app\n", "scripts/price/update.py", "full"),
+        ("app\n../escape\n", "app/service.py", "full"),
+    ],
+)
+def test_multiple_source_directories_control_selection(
+    tmp_path, source_directory, changed, expected
+):
+    """여러 소스 디렉터리를 나열하면 포함된 수정만 선별하고 잘못된 항목이 있으면 전체 실행한다."""
+    # given
+    commits = create_repo_with_main_and_pr_commits(tmp_path, changed)
+    write_valid_testmondata(tmp_path)
+
+    # when
+    mode = run_select(
+        tmp_path,
+        SEED="false",
+        SOURCE_DIRECTORY=source_directory,
+        CACHE_KEY=f"key-{commits.testmon_sha}",
+        PR_BASE_SHA=commits.pr_base_sha,
+    )
+
+    # then
+    assert mode == expected
+
+
+@pytest.mark.parametrize(("seed", "expected"), [("true", "cached"), ("false", "full")])
+def test_refresh_retains_baseline_when_tree_has_no_changes(tmp_path, seed, expected):
+    """기준 커밋과 파일 차이가 없는 main 커밋에서는 refresh 시 통계를 다시 수집하지 않는다."""
+    # given
+    init_git_repo(tmp_path)
+    source = tmp_path / "app/service.py"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text("initial", encoding="utf-8")
+    run_git(tmp_path, "add", ".")
+    run_git(tmp_path, "commit", "-qm", "baseline")
+    testmon_sha = run_git(tmp_path, "rev-parse", "HEAD")
+    run_git(tmp_path, "commit", "--allow-empty", "-qm", "empty main commit")
+    head = run_git(tmp_path, "rev-parse", "HEAD")
+    write_valid_testmondata(tmp_path)
+
+    # when
+    mode = run_select(
+        tmp_path,
+        REFRESH="true",
+        SEED=seed,
+        SOURCE_DIRECTORY="app",
+        CACHE_KEY=f"key-{testmon_sha}",
+        PR_BASE_SHA=head,
+    )
+
+    # then
+    assert mode == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("docs/guide.md", "selective"),
+        ("README.md", "selective"),
+        ("docs/required.md", "full"),
+    ],
+)
+def test_ignore_paths_allow_selective_unless_forced_full(tmp_path, path, expected):
+    """무시 경로의 변경은 선별 실행을 유지하되 전체 실행 경로가 우선한다."""
+    # given
+    commits = create_repo_with_main_and_pr_commits(tmp_path, path)
+    write_valid_testmondata(tmp_path)
+
+    # when
+    mode = run_select(
+        tmp_path,
+        SEED="false",
+        SOURCE_DIRECTORY="app",
+        FORCE_FULL_PATHS="app/config.py\ndocs/required.md\n",
+        IGNORE_PATHS="docs/**\n*.md\n",
+        CACHE_KEY=f"key-{commits.testmon_sha}",
+        PR_BASE_SHA=commits.pr_base_sha,
+    )
+
+    # then
+    assert mode == expected
+
+
+def test_only_ignored_paths_changed_returns_cached_on_pr(tmp_path):
+    """PR에서 무시 경로만 바뀌었으면 테스트를 건너뛰도록 cached를 반환한다."""
+    # given
+    init_git_repo(tmp_path)
+    doc = tmp_path / "docs/guide.md"
+    doc.parent.mkdir(parents=True, exist_ok=True)
+    doc.write_text("v1", encoding="utf-8")
+    run_git(tmp_path, "add", ".")
+    run_git(tmp_path, "commit", "-qm", "baseline")
+    testmon_sha = run_git(tmp_path, "rev-parse", "HEAD")
+
+    doc.write_text("v2", encoding="utf-8")
+    run_git(tmp_path, "commit", "-qam", "docs only")
+    write_valid_testmondata(tmp_path)
+
+    # when
+    mode = run_select(
+        tmp_path,
+        SEED="false",
+        SOURCE_DIRECTORY="app",
+        IGNORE_PATHS="docs/**\n",
+        CACHE_KEY=f"key-{testmon_sha}",
+        PR_BASE_SHA=testmon_sha,
+    )
+
+    # then
+    assert mode == "cached"
+
+
+@pytest.mark.parametrize(("max_drift", "expected"), [("2", "seed"), ("3", "cached")])
+def test_refresh_rebuilds_baseline_when_drift_reaches_limit(tmp_path, max_drift, expected):
+    """refresh 시 누적 변경 파일 수가 max-drift-files 이상이면 기준 통계를 새로 수집한다."""
+    # given
+    commits = create_repo_with_main_and_pr_commits(tmp_path, "app/other.py")
+    write_valid_testmondata(tmp_path)
+
+    # when
+    mode = run_select(
+        tmp_path,
+        REFRESH="true",
+        SEED="true",
+        MAX_DRIFT_FILES=max_drift,
+        SOURCE_DIRECTORY="app",
+        CACHE_KEY=f"key-{commits.testmon_sha}",
+        PR_BASE_SHA=run_git(tmp_path, "rev-parse", "HEAD"),
+    )
+
+    # then
+    assert mode == expected
