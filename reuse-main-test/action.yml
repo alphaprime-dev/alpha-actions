@@ -4,7 +4,7 @@ description: >-
   호출 워크플로에 actions: read 권한이 필요합니다.
 inputs:
   workflow:
-    description: 확인할 main 테스트 워크플로 파일명(예: test.yaml)
+    description: "확인할 main 테스트 워크플로 파일명(예: test.yaml)"
     default: test.yaml
   job:
     description: 성공 여부를 확인할 잡 이름

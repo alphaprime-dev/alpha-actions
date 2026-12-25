@@ -5,10 +5,26 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CHECK_SCRIPT = REPO_ROOT / "reuse-main-test" / "check.sh"
 COMMIT_SHA = "a" * 40
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    sorted(REPO_ROOT.glob("**/action.yml")),
+    ids=lambda path: str(path.relative_to(REPO_ROOT)),
+)
+def test_action_manifests_are_valid_yaml(manifest):
+    """모든 composite action 매니페스트가 유효한 YAML 매핑으로 파싱된다."""
+    # given / when
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+
+    # then
+    assert isinstance(data, dict)
+    assert "runs" in data
 
 
 def test_reuses_passing_main_run_and_writes_summary(tmp_path):
