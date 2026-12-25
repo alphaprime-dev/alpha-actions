@@ -17,6 +17,9 @@ inputs:
   include-tests:
     description: tests/ 아래 test_*.py 파일 추가와 수정도 선별 실행 대상으로 허용합니다.
     default: 'false'
+  allow-added-source:
+    description: source-directory 아래 신규 .py 파일 추가도 선별 실행 대상으로 허용합니다(동적 탐색 경로는 force-full-paths에 지정해야 합니다).
+    default: 'false'
   seed:
     description: main push 또는 schedule에서 통계를 수집합니다. refresh-on-push와 함께 켜면 호환 통계가 있을 때 실행을 생략합니다.
     default: 'false'
@@ -71,6 +74,7 @@ runs:
       shell: bash
       env:
         INCLUDE_TESTS: ${{ inputs.include-tests }}
+        ALLOW_ADDED_SOURCE: ${{ inputs.allow-added-source }}
         IGNORE_PATHS: ${{ inputs.ignore-paths }}
         MAX_DRIFT_FILES: ${{ inputs.max-drift-files }}
         SOURCE_DIRECTORY: ${{ inputs.source-directory }}

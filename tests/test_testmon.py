@@ -583,3 +583,37 @@ def test_refresh_rebuilds_baseline_when_drift_reaches_limit(tmp_path, max_drift,
 
     # then
     assert mode == expected
+
+
+@pytest.mark.parametrize(
+    ("allow_added", "path", "expected"),
+    [
+        ("true", "app/new_service.py", "selective"),
+        ("true", "app/dto.py", "full"),
+        ("false", "app/new_service.py", "full"),
+    ],
+)
+def test_allow_added_source_option_respects_force_full_paths(tmp_path, allow_added, path, expected):
+    """allow-added-source를 켜면 신규 소스 파일 추가를 선별하되 전체 실행 경로를 우선한다."""
+    # given
+    commits = create_repo_with_main_and_pr_commits(tmp_path, "app/service.py")
+    added = tmp_path / path
+    added.parent.mkdir(parents=True, exist_ok=True)
+    added.write_text("added = 1\n", encoding="utf-8")
+    run_git(tmp_path, "add", path)
+    run_git(tmp_path, "commit", "-qm", "add source file")
+    write_valid_testmondata(tmp_path)
+
+    # when
+    mode = run_select(
+        tmp_path,
+        SEED="false",
+        SOURCE_DIRECTORY="app",
+        ALLOW_ADDED_SOURCE=allow_added,
+        FORCE_FULL_PATHS="app/dto.py\napp/config.py\n",
+        CACHE_KEY=f"key-{commits.testmon_sha}",
+        PR_BASE_SHA=commits.pr_base_sha,
+    )
+
+    # then
+    assert mode == expected

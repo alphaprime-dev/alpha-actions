@@ -87,7 +87,7 @@ fi
 changed_count=0
 while IFS=$'\t' read -r status file; do
   ((changed_count += 1))
-  if [[ "$status" == M ]]; then
+  if [[ "$status" == M || ("${ALLOW_ADDED_SOURCE:-false}" == true && "$status" == A) ]]; then
     matched_source=false
     for dir in "${source_dirs[@]}"; do
       if [[ "$file" =~ ^$dir/[-a-zA-Z0-9_/]+[.]py$ ]]; then
