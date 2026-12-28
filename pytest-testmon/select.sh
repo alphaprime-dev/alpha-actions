@@ -18,9 +18,10 @@ main() {
   fi
 
   local suffix=${CACHE_KEY#"$CACHE_PREFIX"}
+  local sha=${suffix%%-*}
   if [[ "$mode" == seed ]]; then
     reason="Scheduled baseline rebuild"
-  elif ! reason=$(check_baseline "$suffix"); then
+  elif ! reason=$(check_baseline "$suffix" "$sha"); then
     [[ "$mode" == update ]] || full "$reason"
     mode=seed
   fi
@@ -41,7 +42,7 @@ main() {
   esac
 
   if [[ "$mode" != seed ]]; then
-    echo "baseline=${suffix%%-*}" >> "$GITHUB_OUTPUT"
+    echo "baseline=$sha" >> "$GITHUB_OUTPUT"
   fi
   if [[ "$mode" != selective ]]; then
     # A nightly rebuild needs a fresh immutable cache entry even on the same commit.
@@ -63,7 +64,7 @@ report() {
 }
 
 check_baseline() {
-  local base=$GITHUB_SHA suffix=$1 sha=${1%%-*} pattern
+  local base=$GITHUB_SHA suffix=$1 sha=$2 pattern
   local paths=()
   if [[ -z "$CACHE_KEY" ]]; then
     echo "No matching cache"

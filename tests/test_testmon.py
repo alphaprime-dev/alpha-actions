@@ -196,8 +196,11 @@ def test_save_requires_matching_checkout_and_attempt(repo):
     # Given
     manifest = yaml.safe_load((SELECT_SCRIPT.parent / "save/action.yml").read_text())
     verify = manifest["runs"]["steps"][0]["run"]
+    baseline = git(repo, "rev-parse", "HEAD")
+    git(repo, "commit", "--allow-empty", "-qm", "new main commit")
     sha = git(repo, "rev-parse", "HEAD")
-    outputs, _ = select(repo, "push", "refs/heads/main")
+    outputs, _ = select(repo, "push", "refs/heads/main", CACHE_KEY=f"{PREFIX}{baseline}-1-1")
+    assert outputs["baseline"] == baseline
     env = {
         **os.environ,
         "GITHUB_REF": "refs/heads/main",
