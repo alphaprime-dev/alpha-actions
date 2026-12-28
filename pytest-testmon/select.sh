@@ -17,9 +17,10 @@ main() {
     full "Checkout does not match the main commit"
   fi
 
+  local suffix=${CACHE_KEY#"$CACHE_PREFIX"}
   if [[ "$mode" == seed ]]; then
     reason="Scheduled baseline rebuild"
-  elif ! reason=$(check_baseline); then
+  elif ! reason=$(check_baseline "$suffix"); then
     [[ "$mode" == update ]] || full "$reason"
     mode=seed
   fi
@@ -39,6 +40,9 @@ main() {
       ;;
   esac
 
+  if [[ "$mode" != seed ]]; then
+    echo "baseline=${suffix%%-*}" >> "$GITHUB_OUTPUT"
+  fi
   if [[ "$mode" != selective ]]; then
     # A nightly rebuild needs a fresh immutable cache entry even on the same commit.
     echo "key=$CACHE_PREFIX$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
@@ -59,18 +63,16 @@ report() {
 }
 
 check_baseline() {
-  local base=$GITHUB_SHA suffix sha pattern
+  local base=$GITHUB_SHA suffix=$1 sha=${1%%-*} pattern
   local paths=()
   if [[ -z "$CACHE_KEY" ]]; then
     echo "No matching cache"
     return 1
   fi
-  suffix=${CACHE_KEY#"$CACHE_PREFIX"}
   if [[ "$suffix" == "$CACHE_KEY" || ! "$suffix" =~ ^[0-9a-f]{40}-[0-9]+-[0-9]+$ ]]; then
     echo "Invalid cache key"
     return 1
   fi
-  sha=${suffix%%-*}
   if [[ ! -s .testmondata || ! -s .testmondata.sha256 ]] ||
       ! sha256sum --check --status .testmondata.sha256; then
     echo "Missing baseline or invalid checksum"

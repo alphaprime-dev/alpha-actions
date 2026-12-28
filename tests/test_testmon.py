@@ -35,7 +35,7 @@ def test_pr_uses_merge_parent_and_leaves_selection_to_testmon(repo):
     outputs, env = select(repo, CACHE_KEY=f"{PREFIX}{baseline}-1-1", PR_BASE_SHA="0" * 40)
 
     # Then
-    assert outputs == {"mode": "selective"}
+    assert outputs == {"mode": "selective", "baseline": baseline}
     assert "PYTEST_ADDOPTS=-q --testmon-nocollect\n" in env
     assert baseline in (repo / "summary").read_text()
     assert (repo / ".testmondata").read_bytes() == b"seed"
@@ -110,7 +110,8 @@ def test_main_writes_fresh_key_even_for_same_commit(repo, event, mode, option, r
     # When
     outputs, env = select(repo, event, "refs/heads/main")
     # Then
-    assert outputs == {"mode": mode, "key": f"{PREFIX}{head}-42-2"}
+    assert outputs["mode"] == mode
+    assert outputs["key"] == f"{PREFIX}{head}-42-2"
     assert f"PYTEST_ADDOPTS=-q {option}\n" in env
     assert (repo / ".testmondata").exists() is retained
     assert (repo / ".testmondata.sha256").exists() is retained

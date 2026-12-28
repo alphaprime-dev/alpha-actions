@@ -9,6 +9,9 @@ inputs:
     description: 전체 실행이 필요한 데이터 파일 등의 Git glob 목록(저장소 루트 기준, 한 줄에 하나씩)
     default: ''
 outputs:
+  baseline:
+    description: 선별 실행에 사용한 통계의 기준 커밋
+    value: ${{ steps.select.outputs.baseline }}
   mode:
     description: full(전체), selective(PR 선별), update(main 선별 및 갱신), seed(전체 수집)
     value: ${{ steps.select.outputs.mode }}
