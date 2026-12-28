@@ -1,104 +1,53 @@
 name: Select pytest tests
 description: >-
-  uv 프로젝트에서 추적 중인 Python 파일 변경을 기준으로 main의 호환 통계를 사용해 테스트를 선별합니다.
-  기준 커밋과 PR 기준 커밋이 포함된 Git 이력(예: fetch-depth: 0)이 필요합니다.
-  seed와 selective 모드에서는 이후 단계의 PYTHONPATH와 PYTEST_ADDOPTS에 값을 추가하므로,
-  호출 측에서 mode가 full이 아닐 때 --cov 옵션을 비활성화해야 합니다.
+  main 대상 PR은 테스트를 선별하고, main push는 선별 실행으로 통계를 갱신합니다.
+  main 예약 실행은 전체 통계를 새로 수집하고 배포 태그는 전체 테스트를 실행합니다.
+  이전 통계를 사용하려면 기준 커밋까지의 Git 이력이 필요합니다(예: fetch-depth: 0).
+  mode가 full일 때만 --cov를 사용하고, 테스트 성공 후 key가 있으면 pytest-testmon/save를 호출하세요.
 inputs:
-  source-directory:
-    description: 저장소 루트 기준 애플리케이션 패키지 경로(한 줄에 하나씩 지정 가능)
-    required: true
   force-full-paths:
-    description: 저장소 루트 기준 Git glob 목록(한 줄에 하나씩 지정). 비어 있으면 전체 테스트를 실행합니다.
-    required: true
-  ignore-paths:
-    description: 변경돼도 선별 실행과 기준 통계 유지에 영향을 주지 않는 Git glob 목록(한 줄에 하나씩 지정). force-full-paths가 우선합니다.
+    description: 전체 실행이 필요한 데이터 파일 등의 Git glob 목록(저장소 루트 기준, 한 줄에 하나씩)
     default: ''
-  include-tests:
-    description: tests/ 아래 test_*.py 파일 추가와 수정도 선별 실행 대상으로 허용합니다.
-    default: 'false'
-  allow-added-source:
-    description: source-directory 아래 신규 .py 파일 추가도 선별 실행 대상으로 허용합니다(__init__.py 추가는 항상 전체 실행하며, 동적 탐색 경로는 force-full-paths에 지정해야 합니다).
-    default: 'false'
-  seed:
-    description: main push 또는 schedule에서 통계를 수집합니다. refresh-on-push와 함께 켜면 호환 통계가 있을 때 실행을 생략합니다.
-    default: 'false'
-  refresh-on-push:
-    description: main push에서 기존 통계로 선별할 수 없을 때만 전체 실행과 함께 통계를 갱신합니다.
-    default: 'false'
-  max-drift-files:
-    description: refresh-on-push가 켜진 main push 또는 schedule에서 기준 통계 이후 누적 변경 파일 수가 이 값 이상이면 통계를 새로 수집합니다(0이면 비활성화, 이전 기준 통계 비교에는 allow-ancestor도 필요합니다).
-    default: '0'
-  allow-ancestor:
-    description: 이전 main 기준 통계 이후의 누적 변경사항까지 검사할지 여부
-    default: 'false'
 outputs:
   mode:
-    description: 실행 모드(full, selective, seed 또는 호환 통계를 재사용하는 cached)
+    description: full(전체), selective(PR 선별), update(main 선별 및 갱신), seed(전체 수집)
     value: ${{ steps.select.outputs.mode }}
   key:
-    description: seed 성공 후 pytest-testmon/save에 전달할 캐시 키
-    value: ${{ steps.runtime.outputs.prefix }}${{ github.sha }}
+    description: update 또는 seed 성공 후 pytest-testmon/save에 전달할 캐시 키
+    value: ${{ steps.select.outputs.key }}
 runs:
   using: composite
   steps:
     - name: Resolve Python runtime
       id: runtime
+      if: >-
+        (github.event_name == 'pull_request' && github.base_ref == 'main') ||
+        (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule'))
       shell: bash
-      env:
-        BASE_SHA: ${{ github.event.pull_request.base.sha }}
       run: |
-        if [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REF" == refs/pull/*/merge &&
-              "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]; then
-          BASE_SHA=$(git rev-parse --verify HEAD^1 || echo "$BASE_SHA")
+        if ! python_path=$(uv python find) || ! version=$("$python_path" -V); then
+          echo "::warning::Cannot resolve Python for testmon. Running the full suite."
+          exit 0
         fi
-        echo "base=$BASE_SHA" >> "$GITHUB_OUTPUT"
-        python_path=$(uv python find)
-        version=$("$python_path" -V)
-        echo "prefix=testmon-v1-${{ runner.os }}-${{ runner.arch }}-$version-${{ hashFiles('uv.lock') }}-" >> "$GITHUB_OUTPUT"
+        echo "python=$python_path" >> "$GITHUB_OUTPUT"
+        echo "prefix=testmon-v2-${{ runner.os }}-${{ runner.arch }}-$version-${{ hashFiles('uv.lock') }}-" >> "$GITHUB_OUTPUT"
     - name: Restore testmon baseline
       id: baseline
-      if: >-
-        ((inputs.refresh-on-push == 'true' || inputs.seed == 'true') && github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-        github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.base_ref == 'main')
+      if: steps.runtime.outputs.prefix != '' && github.event_name != 'schedule'
       uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
       with:
         path: |
           .testmondata
           .testmondata.sha256
-        lookup-only: ${{ inputs.refresh-on-push != 'true' && (github.event_name == 'schedule' || github.event_name == 'push') }}
-        key: ${{ steps.runtime.outputs.prefix }}${{ steps.runtime.outputs.base || github.sha }}
-        restore-keys: ${{ (github.event_name != 'schedule' || inputs.refresh-on-push == 'true') && inputs.allow-ancestor == 'true' && steps.runtime.outputs.prefix || '' }}
+        key: ${{ steps.runtime.outputs.prefix }}${{ github.event.pull_request.base.sha || github.sha }}-
+        restore-keys: ${{ steps.runtime.outputs.prefix }}
     - name: Select pytest mode
       id: select
       shell: bash
       env:
-        INCLUDE_TESTS: ${{ inputs.include-tests }}
-        ALLOW_ADDED_SOURCE: ${{ inputs.allow-added-source }}
-        IGNORE_PATHS: ${{ inputs.ignore-paths }}
-        MAX_DRIFT_FILES: ${{ inputs.max-drift-files }}
-        SOURCE_DIRECTORY: ${{ inputs.source-directory }}
         FORCE_FULL_PATHS: ${{ inputs.force-full-paths }}
-        PR_BASE_SHA: ${{ steps.runtime.outputs.base || (github.ref == 'refs/heads/main' && github.sha) || '' }}
-        REFRESH: ${{ inputs.refresh-on-push == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         CACHE_KEY: ${{ steps.baseline.outputs.cache-matched-key }}
-        SEED: ${{ inputs.seed == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'push') }}
-        CACHED: ${{ steps.baseline.outputs.cache-hit == 'true' }}
-      run: |
-        if [[ -n "$CACHE_KEY" ]]; then
-          echo "Matched testmon baseline: ${CACHE_KEY##*-}" >> "$GITHUB_STEP_SUMMARY"
-        fi
-        mode=$(bash "$GITHUB_ACTION_PATH/select.sh")
-        if [[ "$mode" == seed ]]; then
-          rm -f .testmondata .testmondata.sha256
-        fi
-        echo "mode=$mode" >> "$GITHUB_OUTPUT"
-        case "$mode" in
-          seed) option=--testmon-noselect ;;
-          selective) option=--testmon-nocollect ;;
-          full|cached) exit 0 ;;
-          *) exit 1 ;;
-        esac
-        uv pip install --no-config --python "$(uv python find)" --target "$RUNNER_TEMP/testmon" --no-deps pytest-testmon==2.4.2 coverage==7.14.1
-        echo "PYTHONPATH=$RUNNER_TEMP/testmon${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
-        echo "PYTEST_ADDOPTS=${PYTEST_ADDOPTS:+$PYTEST_ADDOPTS }$option" >> "$GITHUB_ENV"
+        CACHE_PREFIX: ${{ steps.runtime.outputs.prefix }}
+        TESTMON_PYTHON: ${{ steps.runtime.outputs.python }}
+      run: bash "$GITHUB_ACTION_PATH/select.sh"

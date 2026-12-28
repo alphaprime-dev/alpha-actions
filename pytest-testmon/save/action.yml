@@ -1,5 +1,5 @@
 name: Save pytest baseline
-description: main 전체 테스트가 성공한 뒤 testmon 통계 파일을 검증하고 캐시에 저장합니다.
+description: main의 update 또는 seed 테스트가 성공한 뒤 testmon 통계 파일을 검증하고 캐시에 저장합니다.
 inputs:
   key:
     description: pytest-testmon 액션이 반환한 캐시 키
@@ -9,8 +9,12 @@ runs:
   steps:
     - name: Verify and hash testmon baseline
       shell: bash
+      env:
+        CACHE_KEY: ${{ inputs.key }}
       run: |
         test "$GITHUB_REF" = refs/heads/main
+        test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+        [[ "$CACHE_KEY" == *"-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]] || exit 1
         test -s .testmondata
         sha256sum .testmondata > .testmondata.sha256
     - name: Save testmon baseline

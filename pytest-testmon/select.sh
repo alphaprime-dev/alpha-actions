@@ -1,113 +1,100 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cache_key=${CACHE_KEY:-}
-seed=${SEED:-false}
-cached=${CACHED:-false}
-source_dirs=()
-invalid_source_dir=false
-while IFS= read -r dir; do
-  [[ "$dir" =~ [^[:space:]] ]] || continue
-  dir=${dir%/}
-  if [[ "$dir" =~ ^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*$ ]]; then
-    source_dirs+=("$dir")
-  else
-    invalid_source_dir=true
-  fi
-done <<< "${SOURCE_DIRECTORY:-}"
-pr_base_sha=${PR_BASE_SHA:-}
+main() {
+  case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
+    schedule:refs/heads/main) mode=seed ;;
+    push:refs/heads/main) mode=update ;;
+    pull_request:refs/pull/*)
+      [[ "$GITHUB_BASE_REF" == main ]] || full "PR does not target main"
+      mode=selective
+      ;;
+    *) full "Full suite for this event" ;;
+  esac
 
-testmon_sha=${cache_key##*-}
-# Git interprets ** across directories and * within one path component.
-paths=()
-while IFS= read -r pattern; do
-  [[ "$pattern" =~ [^[:space:]] ]] && paths+=(":(top,glob)$pattern")
-done <<< "${FORCE_FULL_PATHS:-}"
-ignore_args=()
-while IFS= read -r pattern; do
-  [[ "$pattern" =~ [^[:space:]] ]] && ignore_args+=(":(top,exclude,glob)$pattern")
-done <<< "${IGNORE_PATHS:-}"
-max_drift_files=${MAX_DRIFT_FILES:-0}
-
-finish() {
-  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-    printf '### pytest: %s\n%s\n' "$1" "$2" >> "$GITHUB_STEP_SUMMARY"
+  [[ -n "$CACHE_PREFIX" && -n "$TESTMON_PYTHON" ]] || full "Python runtime unavailable"
+  if [[ "$mode" != selective && "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+    full "Checkout does not match the main commit"
   fi
-  echo "$1"
+
+  if [[ "$mode" == seed ]]; then
+    reason="Scheduled baseline rebuild"
+  elif ! reason=$(check_baseline); then
+    [[ "$mode" == update ]] || full "$reason"
+    mode=seed
+  fi
+
+  if ! uv pip install --no-config --python "$TESTMON_PYTHON" --target "$RUNNER_TEMP/testmon" \
+    --no-deps pytest-testmon==2.4.2 coverage==7.14.1; then
+    echo "::warning::Cannot install pytest-testmon. Running the full suite."
+    full "testmon installation failed"
+  fi
+
+  case "$mode" in
+    selective) option=--testmon-nocollect ;;
+    update) option=--testmon ;;
+    seed)
+      rm -f .testmondata .testmondata.sha256 .testmondata-wal .testmondata-shm
+      option=--testmon-noselect
+      ;;
+  esac
+
+  if [[ "$mode" != selective ]]; then
+    # A nightly rebuild needs a fresh immutable cache entry even on the same commit.
+    echo "key=$CACHE_PREFIX$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+  fi
+  echo "PYTHONPATH=$RUNNER_TEMP/testmon${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
+  echo "PYTEST_ADDOPTS=${PYTEST_ADDOPTS:+$PYTEST_ADDOPTS }$option" >> "$GITHUB_ENV"
+  report "$mode" "$reason"
+}
+
+full() {
+  report full "$1"
   exit 0
 }
 
-fallback=full
-if [[ "${REFRESH:-false}" == true ]]; then
-  if [[ "$cached" == true ]]; then
-    if [[ ! -s .testmondata ]] || ! sha256sum --check --status .testmondata.sha256; then
-      echo "::error::Invalid exact baseline. Delete cache $cache_key before retrying." >&2
-      exit 1
+report() {
+  echo "mode=$1" >> "$GITHUB_OUTPUT"
+  printf '### pytest: %s\n%s\n' "$1" "$2" >> "$GITHUB_STEP_SUMMARY"
+}
+
+check_baseline() {
+  local base=$GITHUB_SHA suffix sha pattern
+  local paths=()
+  if [[ -z "$CACHE_KEY" ]]; then
+    echo "No matching cache"
+    return 1
+  fi
+  suffix=${CACHE_KEY#"$CACHE_PREFIX"}
+  if [[ "$suffix" == "$CACHE_KEY" || ! "$suffix" =~ ^[0-9a-f]{40}-[0-9]+-[0-9]+$ ]]; then
+    echo "Invalid cache key"
+    return 1
+  fi
+  sha=${suffix%%-*}
+  if [[ ! -s .testmondata || ! -s .testmondata.sha256 ]] ||
+      ! sha256sum --check --status .testmondata.sha256; then
+    echo "Missing baseline or invalid checksum"
+    return 1
+  fi
+  if [[ "$mode" == selective ]]; then
+    base=${PR_BASE_SHA:-}
+    if [[ "$GITHUB_REF" == refs/pull/*/merge && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]; then
+      base=$(git rev-parse --verify HEAD^1) || base=""
     fi
-    [[ "$seed" != true ]] || finish cached "Exact baseline already cached"
-    finish full "Exact baseline already cached"
   fi
-  fallback=seed
-fi
-if [[ "$seed" == true && "${REFRESH:-false}" != true ]]; then
-  [[ "$cached" != true ]] || finish cached "Exact baseline already cached"
-  finish seed "Collect a new baseline from the full suite"
-fi
+  if [[ ! "$base" =~ ^[0-9a-f]{40}$ ]] ||
+      ! git merge-base --is-ancestor "$sha" "$base" || ! git merge-base --is-ancestor "$base" HEAD; then
+    echo "Baseline $sha is outside the available history"
+    return 1
+  fi
+  while IFS= read -r pattern; do
+    [[ "$pattern" =~ [^[:space:]] ]] && paths+=(":(top,glob)$pattern")
+  done <<< "${FORCE_FULL_PATHS:-}"
+  if (( ${#paths[@]} )) && ! git diff --quiet --no-renames "$sha" HEAD -- "${paths[@]}"; then
+    echo "Forced paths changed or could not be compared against $sha"
+    return 1
+  fi
+  echo "Baseline $sha"
+}
 
-[[ -n "$pr_base_sha" ]] || finish "$fallback" "No PR base"
-[[ "$testmon_sha" =~ ^[0-9a-f]{40}$ && -s .testmondata ]] || finish "$fallback" "No compatible cache"
-[[ "$invalid_source_dir" == false && ${#source_dirs[@]} -gt 0 && ${#paths[@]} -gt 0 ]] ||
-  finish "$fallback" "Missing or invalid path policy"
-if [[ ! "$pr_base_sha" =~ ^[0-9a-f]{40}$ ]] ||
-   ! git merge-base --is-ancestor "$testmon_sha" "$pr_base_sha" ||
-   ! git merge-base --is-ancestor "$pr_base_sha" HEAD; then
-  finish "$fallback" "Cached commit is outside the comparison history"
-fi
-sha256sum --check --status .testmondata.sha256 || finish "$fallback" "Invalid cache checksum"
-git diff --quiet --no-renames "$testmon_sha" HEAD -- "${paths[@]}" ||
-  finish "$fallback" "Change matches force-full-paths"
-
-if (( ${#ignore_args[@]} > 0 )); then
-  changes=$(git diff --no-renames --name-status "$testmon_sha" HEAD -- . "${ignore_args[@]}") ||
-    finish "$fallback" "Cannot read changed paths"
-else
-  changes=$(git diff --no-renames --name-status "$testmon_sha" HEAD) ||
-    finish "$fallback" "Cannot read changed paths"
-fi
-if [[ -z "$changes" ]]; then
-  if [[ "${REFRESH:-false}" == true ]]; then
-    [[ "$seed" != true ]] || finish cached "Compatible baseline $testmon_sha retained"
-    finish full "Compatible baseline $testmon_sha retained"
-  fi
-  if (( ${#ignore_args[@]} > 0 )) && ! git diff --quiet --no-renames "$testmon_sha" HEAD; then
-    finish cached "Only ignored paths changed"
-  fi
-  finish "$fallback" "No changed paths"
-fi
-changed_count=0
-while IFS=$'\t' read -r status file; do
-  ((changed_count += 1))
-  if [[ "$status" == M || ("${ALLOW_ADDED_SOURCE:-false}" == true && "$status" == A && "$file" != */__init__.py) ]]; then
-    matched_source=false
-    for dir in "${source_dirs[@]}"; do
-      if [[ "$file" =~ ^$dir/[-a-zA-Z0-9_/]+[.]py$ ]]; then
-        matched_source=true
-        break
-      fi
-    done
-    [[ "$matched_source" == false ]] || continue
-  fi
-  if [[ "${INCLUDE_TESTS:-false}" == true && "$status" =~ ^[AM]$ &&
-        "$file" =~ ^tests/([-a-zA-Z0-9_]+/)*test_[-a-zA-Z0-9_]+[.]py$ ]]; then
-    continue
-  fi
-  finish "$fallback" "Unsupported file type or change outside selectable paths"
-done <<< "$changes"
-if [[ "${REFRESH:-false}" == true ]]; then
-  if [[ "$max_drift_files" =~ ^[1-9][0-9]*$ ]] && (( changed_count >= max_drift_files )); then
-    finish "$fallback" "Baseline drift exceeded ($changed_count >= $max_drift_files files)"
-  fi
-  [[ "$seed" != true ]] || finish cached "Compatible baseline $testmon_sha retained"
-  finish full "Compatible baseline $testmon_sha retained"
-fi
-finish selective "Using cached baseline $testmon_sha"
+main
