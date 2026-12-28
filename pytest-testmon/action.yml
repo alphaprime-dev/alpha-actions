@@ -27,13 +27,18 @@ runs:
         (github.event_name == 'pull_request' && github.base_ref == 'main') ||
         (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule'))
       shell: bash
+      env:
+        FORCE_FULL_PATHS: ${{ inputs.force-full-paths }}
+        RUNTIME: ${{ runner.os }}-${{ runner.arch }}
+        LOCK_HASH: ${{ hashFiles('uv.lock') }}
       run: |
         if ! python_path=$(uv python find) || ! version=$("$python_path" -V); then
           echo "::warning::Cannot resolve Python for testmon. Running the full suite."
           exit 0
         fi
         echo "python=$python_path" >> "$GITHUB_OUTPUT"
-        echo "prefix=testmon-v2-${{ runner.os }}-${{ runner.arch }}-$version-${{ hashFiles('uv.lock') }}-" >> "$GITHUB_OUTPUT"
+        policy=$(printf '%s' "$FORCE_FULL_PATHS" | sha256sum)
+        echo "prefix=testmon-v3-$RUNTIME-$version-$LOCK_HASH-${policy%% *}-" >> "$GITHUB_OUTPUT"
     - name: Restore testmon baseline
       id: baseline
       if: steps.runtime.outputs.prefix != '' && github.event_name != 'schedule'

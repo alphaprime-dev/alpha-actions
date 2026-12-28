@@ -1,6 +1,7 @@
 import hashlib
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -164,19 +165,37 @@ def test_install_failure_runs_full(repo, event, ref, capfd):
     assert (repo / ".testmondata").read_bytes() == b"seed"
 
 
+@baseline_fallback
+def test_policy_change_invalidates_previous_baseline(repo, event, ref, expected):
+    """데이터 변경 후 전체 실행 정책만 바뀌어도 이전 통계로 테스트를 생략하지 않는다."""
+    # Given
+    (repo / "data.json").write_text("[]")
+    git(repo, "add", "data.json")
+    git(repo, "commit", "-qm", "change data")
+    baseline = git(repo, "rev-parse", "HEAD")
+    (repo / "uv").write_text(f'#!/bin/sh\necho "{sys.executable}"\n')
+    old_key = f"{resolve_runtime(repo, 'config.py')['prefix']}{baseline}-1-1"
+    git(repo, "commit", "--allow-empty", "-qm", "change policy only")
+
+    # When
+    policy = "config.py\ndata.json"
+    prefix = resolve_runtime(repo, policy)["prefix"]
+    outputs, _ = select(
+        repo, event, ref, CACHE_PREFIX=prefix, CACHE_KEY=old_key, FORCE_FULL_PATHS=policy
+    )
+
+    # Then
+    assert not old_key.startswith(prefix)
+    assert outputs["mode"] == expected
+
+
 def test_runtime_failure_skips_testmon_on_main(repo, capfd):
     """Python 탐색에 실패하면 main에서도 저장 키 없이 전체 실행한다."""
     # Given
-    manifest = yaml.safe_load((SELECT_SCRIPT.parent / "action.yml").read_text())
-    runtime = manifest["runs"]["steps"][0]["run"]
     (repo / "uv").write_text("#!/bin/sh\nexit 1\n")
-    output = repo / "runtime"
-    output.touch()
-    env = {**os.environ, "PATH": f"{repo}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(output)}
 
     # When
-    subprocess.run(["bash", "-ec", runtime], cwd=repo, env=env, check=True)
-    settings = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    settings = resolve_runtime(repo, "")
     result = select(
         repo,
         "push",
@@ -221,6 +240,23 @@ def test_save_requires_matching_checkout_and_attempt(repo):
     git(repo, "commit", "--allow-empty", "-qm", "different checkout")
     with pytest.raises(subprocess.CalledProcessError):
         subprocess.run(["bash", "-ec", verify], cwd=repo, env=env, check=True)
+
+
+def resolve_runtime(repo, policy):
+    manifest = yaml.safe_load((SELECT_SCRIPT.parent / "action.yml").read_text())
+    runtime = manifest["runs"]["steps"][0]["run"]
+    output = repo / "runtime"
+    output.write_text("")
+    env = {
+        **os.environ,
+        "PATH": f"{repo}:{os.environ['PATH']}",
+        "GITHUB_OUTPUT": str(output),
+        "FORCE_FULL_PATHS": policy,
+        "RUNTIME": "Linux-X64",
+        "LOCK_HASH": "lock",
+    }
+    subprocess.run(["bash", "-ec", runtime], cwd=repo, env=env, check=True)
+    return dict(line.split("=", 1) for line in output.read_text().splitlines())
 
 
 def git(repo, *args):
