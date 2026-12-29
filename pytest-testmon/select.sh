@@ -45,7 +45,7 @@ main() {
     echo "baseline=$sha" >> "$GITHUB_OUTPUT"
   fi
   if [[ "$mode" != selective ]]; then
-    # A nightly rebuild needs a fresh immutable cache entry even on the same commit.
+    # Cache entries are immutable, so each run attempt needs a unique key even for the same commit.
     echo "key=$CACHE_PREFIX$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
   fi
   echo "PYTHONPATH=$RUNNER_TEMP/testmon${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
